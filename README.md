@@ -48,7 +48,16 @@ Settings are stored with QSettings: Windows registry `HKCU\Software\arttupii\Vol
 
 ## Hardware
 
-Arduino Uno shield: six input channels A0–A5, each with a voltage divider (R3–R8 top, R11–R16 to GND) and a Zener clamp diode (D3–D8). Inputs on JP1, ground on JP2. Designed in Fusion Electronics, 2-layer board, 68.6 mm wide.
+Arduino Uno shield: six input channels A0–A5, each with a voltage divider and a Zener clamp diode. Inputs on JP1, ground on JP2. Designed in Fusion Electronics, 2-layer board, 68.6 mm wide.
+
+| Part | Value | Function |
+|---|---|---|
+| R3–R8 | 15 kΩ | divider top (R1 in the app) |
+| R11–R16 | 1.2 kΩ | divider to GND (R2 in the app) |
+| D3–D8 | 5.1 V Zener | ADC input clamp |
+
+Divider ratio (15k + 1.2k) / 1.2k = 13.5 → input range 0–67.5 V at Vref 5 V, resolution ≈ 66 mV.
+The app's default R1/R2 match these values. With ¼ W resistors the top resistor limits the safe input to roughly 66 V.
 
 | Schematic | PCB |
 |---|---|
