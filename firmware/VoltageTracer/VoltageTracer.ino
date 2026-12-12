@@ -1,10 +1,12 @@
 /*
  * VoltageTracer – firmware for the Voltage Tracer for Arduino shield (Uno / Nano, ATmega328P).
  *
- * After reset the board prints one text line "VoltageTracer 1" and waits.
- * Commands from the PC (one character):
+ * After reset the board starts at 115200 baud, prints one text line
+ * "VoltageTracer 1" and waits. Commands from the PC (one character):
  *   S = start streaming, X = stop
  *   P = pull-ups on D2..D9, p = pull-ups off
+ *   B + speed = change the baud rate: B1 = 115200, B2 = 250000, B5 = 500000,
+ *               BM = 1000000. The id line is printed again at the new speed.
  *
  * The ADC converts A0..A5 round-robin all the time (no blocking) and keeps the
  * latest value of each input in a table. While streaming, a 19-byte packet
@@ -16,7 +18,7 @@
  * connected to the AREF pin.
  */
 
-const unsigned long BAUD = 250000;  // exact from 16 MHz (0 % error)
+const unsigned long START_BAUD = 115200;  // always after reset
 const byte ANALOG_COUNT = 6;        // A0..A5
 
 struct Packet {
@@ -29,6 +31,7 @@ struct Packet {
 
 Packet pkt = {0xAA};
 bool streaming = false;
+bool baudPending = false;  // 'B' received, speed character comes next
 uint16_t latest[ANALOG_COUNT];  // newest conversion of each input
 byte adcChannel = 0;
 byte lastDigital;
@@ -59,11 +62,30 @@ void sendPacket(byte d) {
   lastDigital = d;
 }
 
+void printId() {
+  Serial.println(F("VoltageTracer 1"));
+}
+
+void changeBaud(char code) {
+  unsigned long baud;
+  switch (code) {
+    case '1': baud = 115200; break;
+    case '2': baud = 250000; break;   // 250k, 500k and 1M are exact from 16 MHz
+    case '5': baud = 500000; break;
+    case 'M': baud = 1000000; break;
+    default: return;
+  }
+  Serial.flush();  // let pending bytes go out at the old speed
+  Serial.end();
+  Serial.begin(baud);
+  printId();
+}
+
 void setup() {
   ADMUX = 0;            // external AREF before anything else (init() already enabled the ADC, prescaler 128)
   setPullups(false);
-  Serial.begin(BAUD);
-  Serial.println(F("VoltageTracer 1"));
+  Serial.begin(START_BAUD);
+  printId();
   lastDigital = readDigital();
   adcStart(0);
 }
@@ -77,11 +99,16 @@ void loop() {
   }
 
   if (Serial.available()) {
-    switch (Serial.read()) {
+    char c = Serial.read();
+    if (baudPending) {
+      baudPending = false;
+      changeBaud(c);
+    } else switch (c) {
       case 'S': streaming = true; break;
       case 'X': streaming = false; break;
       case 'P': setPullups(true); break;
       case 'p': setPullups(false); break;
+      case 'B': baudPending = true; break;
     }
   }
   if (!streaming) return;

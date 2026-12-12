@@ -35,7 +35,7 @@ The shield needs its own firmware, **VoltageTracer** (see *Hardware* for why). U
 4. *Tools → Board* → **Arduino Uno** (or Nano; for an old Nano also *Processor → ATmega328P (Old Bootloader)*).
 5. *Tools → Port* → the Arduino's port.
 6. Click **Upload** and wait for *Done uploading*.
-7. Optional check: *Tools → Serial Monitor*, **250000 baud** – after a reset the board prints `VoltageTracer 1`.
+7. Optional check: *Tools → Serial Monitor*, **115200 baud** – after a reset the board prints `VoltageTracer 1`.
 8. Close the Serial Monitor / Arduino IDE (they keep the port open) and attach the shield.
 
 ### 2. PC app
@@ -48,22 +48,38 @@ python voltage_tracer.py
 ## Usage
 
 The app connects to the board on startup (and again when the port changes; ⟳ retries), checks for the `VoltageTracer 1` line and shows live values.
-Pick the sample interval and divider resistors R1/R2, then press **Start** to record. **Stop** ends the recording but keeps the connection.
+Pick the speed (default 1 000 000 baud), the sample interval and divider resistors R1/R2, then press **Start** to record. **Stop** ends the recording but keeps the connection.
 Mouse wheel zooms time, drag pans, right-click opens the view menu.
 
 ## Notes
 
 - Vref is fixed to ≈ 3.2 V (the shield's AREF through R1); see *Hardware*.
-- The board streams ≈ 1300 packets/s; the app keeps one frame per sample interval (min 1 ms ≈ 1000 samples/s per channel). The app shows the resulting CSV and RAM growth per hour next to the interval, e.g. 20 ms / 6 channels ≈ 17 MB CSV and 6 MB RAM, 1 ms / 6 channels ≈ 335 MB CSV and 115 MB RAM per hour.
+- The link speed sets the maximum sample rate. The board sends packets as fast as the link allows; each packet carries the
+  current D2–D9 state and the latest A0–A5 values from the firmware's table. The ADC refreshes that table ≈ 1600 times
+  per second, so at the fastest intervals consecutive analog values can repeat, while the digital inputs are sampled
+  fresh for every packet:
+
+  | Speed | Packets/s = max samples/s | Min interval |
+  |---|---|---|
+  | 115200 | ≈ 600 | 1.7 ms |
+  | 250000 | ≈ 1300 | 0.8 ms |
+  | 500000 | ≈ 2600 | 0.4 ms |
+  | 1000000 | ≈ 5300 | 0.2 ms |
+
+  The app keeps one frame per sample interval and shows the resulting CSV and RAM growth per hour next to it
+  (e.g. 20 ms / 6 channels ≈ 17 MB CSV and 6 MB RAM, 1 ms ≈ 335 MB and 115 MB per hour).
 - Timestamps come from the Arduino's `micros()` (4 µs) and are mapped to the PC clock (minimum-delay tracking, follows the resonator drift), so USB latency does not show in the data.
 - Digital inputs are read on every firmware loop pass (the ADC runs without blocking), so edges are caught within ~5–10 µs
-  and sent right away. The link carries ≈ 1300 packets/s in total; with fast toggling the edge packets take the place of
-  regular frames. Good for relays, enables, buttons and handshakes – not for decoding UART/I²C/SPI.
+  and sent right away. With fast toggling the edge packets take the place of
+  regular frames (at 1 Mbaud there is plenty of room). Good for relays, enables, buttons and handshakes – not for decoding UART/I²C/SPI.
 
 ## Protocol
 
-250000 baud (exact from 16 MHz). After reset the board prints `VoltageTracer 1` and waits for single-character commands:
-`S` start streaming, `X` stop, `P` / `p` pull-ups on D2–D9 on / off.
+After reset the board runs at **115200 baud**, prints `VoltageTracer 1` and waits for single-character commands:
+`S` start streaming, `X` stop, `P` / `p` pull-ups on D2–D9 on / off, and `B` + speed to change the baud rate:
+`B1` 115200, `B2` 250000, `B5` 500000, `BM` 1000000. The board finishes sending at the old speed, switches, and prints
+`VoltageTracer 1` again at the new speed; the app switches its port at the same time and waits for that line
+(250k, 500k and 1M are exact from 16 MHz; a reset always returns to 115200).
 
 While streaming the ADC converts A0–A5 round-robin without blocking, and a 19-byte little-endian packet is sent whenever the
 serial buffer has room (one packet's space is always kept free) and immediately when a digital input changes:

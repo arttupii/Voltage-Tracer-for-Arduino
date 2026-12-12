@@ -13,13 +13,15 @@ UI language: Finnish / English (View → Language).
 import csv
 import struct
 import json
+import math
 import signal
 import datetime as dt
 import sys
 import threading
 import time
 import traceback
-from functools import partial
+from functools import reduce
+from operator import xor
 from pathlib import Path
 
 import numpy as np
@@ -45,10 +47,19 @@ STRINGS = {
     "sim": ("Simulaatio (ei Arduinoa)", "Simulation (no Arduino)"),
     "sim_connected": ("Simuloitu data", "Simulated data"),
     "interval": ("Näyteväli", "Sample interval"),
-    "interval_tip": ("Tallennusväli. Arduino lähettää noin 1300 pakettia sekunnissa;\n"
-                     "ohjelma tallentaa niistä yhden tämän välein.",
-                     "Recording interval. The Arduino sends about 1300 packets per second;\n"
-                     "the app keeps one of them per interval."),
+    "interval_tip": ("Tallennusväli. Arduino lähettää paketteja niin nopeasti kuin yhteys sallii;\n"
+                     "ohjelma tallentaa niistä yhden tämän välein. Pienin väli riippuu nopeudesta.\n"
+                     "Analogiarvot päivittyvät ~1600 kertaa/s, digitaalitulot jokaisessa paketissa.",
+                     "Recording interval. The Arduino sends packets as fast as the link allows;\n"
+                     "the app keeps one of them per interval. The minimum depends on the speed.\n"
+                     "Analog values update ~1600 times/s, digital inputs in every packet."),
+    "baud": ("Nopeus", "Speed"),
+    "baud_tip": ("Sarjayhteyden nopeus. Arduino käynnistyy aina 115200 baudilla ja vaihtaa\n"
+                 "tähän nopeuteen ohjelman pyynnöstä. 250k, 500k ja 1M ovat tarkkoja 16 MHz:n kellosta.",
+                 "Serial speed. The Arduino always starts at 115200 baud and switches to this\n"
+                 "speed when the app asks. 250k, 500k and 1M are exact from the 16 MHz clock."),
+    "baud_failed": ("Nopeuden vaihto {baud} baudiin epäonnistui – kokeile pienempää nopeutta.",
+                    "Switching to {baud} baud failed – try a lower speed."),
     "ratio": ("Muuntosuhde", "Divider ratio"),
     "interval_info": ("{rate} näytettä/s · CSV ≈ {csv} · RAM ≈ {ram} / h",
                       "{rate} samples/s · CSV ≈ {csv} · RAM ≈ {ram} / h"),
@@ -184,10 +195,27 @@ DIGITAL_PINS = list(range(2, 10))  # D2–D9 = paketin digitaalitavun bitit 0..7
 DIGITAL_COLOR = "#4fc3f7"
 
 # Firmwaren protokolla (firmware/VoltageTracer/VoltageTracer.ino)
-BAUD = 250_000
+START_BAUD = 115_200  # Arduino aloittaa aina tällä
+BAUDS = {115_200: b"1", 250_000: b"2", 500_000: b"5", 1_000_000: b"M"}  # nopeus -> 'B'-komennon merkki
+DEFAULT_BAUD = 1_000_000
 FIRMWARE_ID = b"VoltageTracer 1"
 PACKET = struct.Struct("<BI6HBB")  # 0xAA | micros | A0..A5 | D2..D9 | XOR
 SYNC = 0xAA
+
+
+def packet_rate(baud):
+    """Paketteja sekunnissa: 10 bittiä/tavu, 19 tavua/paketti."""
+    return baud / 10 / PACKET.size
+
+
+def max_sample_rate(baud):
+    """Suurin näytenopeus = pakettinopeus. Analogiarvot tulevat Arduinon taulukosta (ADC päivittää
+    sitä ~1600 kierrosta/s), digitaalitulot luetaan jokaiseen pakettiin."""
+    return packet_rate(baud)
+
+
+def min_interval_ms(baud):
+    return math.ceil(1000 / max_sample_rate(baud) * 10) / 10  # 0,1 ms:n tarkkuus
 
 
 class SerialLink(threading.Thread):
@@ -238,10 +266,7 @@ class SerialLink(threading.Thread):
                     if len(buf) < PACKET.size:
                         break
                     pkt = bytes(buf[:PACKET.size])
-                    x = 0
-                    for b in pkt[1:-1]:
-                        x ^= b
-                    if x != pkt[-1]:  # ei paketin alku tai vioittunut: etsi seuraava 0xAA
+                    if reduce(xor, pkt[1:-1]) != pkt[-1]:  # ei paketin alku tai vioittunut: etsi seuraava 0xAA
                         self.bad_packets += 1
                         del buf[:1]
                         continue
@@ -275,13 +300,12 @@ SIM_PORT = "SIM"
 
 class SimLink(threading.Thread):
     """Simuloitu Arduino käyttöliittymän testaamiseen: sama rajapinta kuin SerialLinkillä,
-    ~1300 pakettia/s laudan tahdissa."""
+    paketteja valitun nopeuden tahdissa."""
 
-    RATE = 1300
-
-    def __init__(self, on_packet):
+    def __init__(self, on_packet, baud=DEFAULT_BAUD):
         super().__init__(daemon=True)
         self.on_packet = on_packet
+        self.rate = packet_rate(baud)
         self.running = True
         self.streaming = False
         self.pullups = False
@@ -323,7 +347,7 @@ class SimLink(threading.Thread):
                 now = time.time()
                 while self.streaming and next_t <= now:
                     self.on_packet(next_t, self._analog(next_t), self._digital(next_t))
-                    next_t += 1 / self.RATE
+                    next_t += 1 / self.rate
                 if not self.streaming:
                     next_t = now
                 time.sleep(0.005)
@@ -343,23 +367,43 @@ class SimLink(threading.Thread):
         self.running = False
 
 
-def open_board(port, serial_factory=serial.Serial):
-    """Avaa portin ja odottaa tunnisteriviä. Palauttaa (serial, None) tai (None, virhe)."""
-    ser = serial_factory(port, BAUD, timeout=0.1)  # avaaminen resetoi Unon (DTR)
+def _wait_id(ser, seconds):
+    seen = bytearray()
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        seen += ser.read(64)
+        if FIRMWARE_ID in seen:
+            return True
+    return False
+
+
+def open_board(port, baud=DEFAULT_BAUD, serial_factory=serial.Serial):
+    """Avaa portin 115200 baudilla, odottaa tunnisteriviä ja vaihtaa nopeuden.
+    Palauttaa (serial, None) tai (None, "wrong_fw" / "baud_failed")."""
+    ser = serial_factory(port, START_BAUD, timeout=0.1)  # avaaminen resetoi Unon (DTR)
     try:
-        seen = bytearray()
-        for attempt in range(2):
-            deadline = time.time() + 2.5
-            while time.time() < deadline:
-                seen += ser.read(64)
-                if FIRMWARE_ID in seen:
-                    ser.reset_input_buffer()
-                    return ser, None
-            ser.dtr = False  # ei resetoitunut avattaessa: pulssita DTR kerran
+        found = _wait_id(ser, 2.5)
+        if not found:  # ei resetoitunut avattaessa: pulssita DTR kerran
+            ser.dtr = False
             time.sleep(0.1)
             ser.dtr = True
-        ser.close()
-        return None, "wrong_fw"
+            found = _wait_id(ser, 2.5)
+        if not found:
+            ser.close()
+            return None, "wrong_fw"
+        if baud != START_BAUD:
+            ser.write(b"B" + BAUDS[baud])
+            ser.flush()
+            time.sleep(0.005)  # Arduino lähettää jonon loppuun vanhalla nopeudella ja vaihtaa
+            ser.baudrate = baud  # tunnisterivi tulee uudella nopeudella; roskatavut ennen sitä ohitetaan
+            if not _wait_id(ser, 1.0):
+                ser.dtr = False  # palauta Arduino 115200:aan resetillä
+                time.sleep(0.1)
+                ser.dtr = True
+                ser.close()
+                return None, "baud_failed"
+        ser.reset_input_buffer()
+        return ser, None
     except Exception:
         ser.close()
         raise
@@ -528,8 +572,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self.conn_lbl = QtWidgets.QLabel()
         self.conn_lbl.setWordWrap(True)
         f.addRow("", self.conn_lbl)
-        self.interval_sb = QtWidgets.QSpinBox(minimum=1, maximum=3_600_000, value=20,
-                                              singleStep=10, suffix=" ms")
+        self.baud_cb = QtWidgets.QComboBox()
+        for b in BAUDS:
+            self.baud_cb.addItem(f"{b:,}".replace(",", " ") + " baud", b)
+        self.baud_cb.setCurrentIndex(self.baud_cb.findData(DEFAULT_BAUD))
+        self.baud_cb.setToolTip(tr("baud_tip"))
+        self.baud_cb.currentIndexChanged.connect(self._on_baud_changed)
+        f.addRow(tr("baud"), self.baud_cb)
+        self.interval_sb = QtWidgets.QDoubleSpinBox(decimals=1, minimum=min_interval_ms(DEFAULT_BAUD),
+                                                    maximum=3_600_000, value=20, singleStep=1, suffix=" ms")
         self.interval_sb.setToolTip(tr("interval_tip"))
         f.addRow(tr("interval"), self.interval_sb)
         self.interval_info = QtWidgets.QLabel()
@@ -630,18 +681,23 @@ class MainWindow(QtWidgets.QMainWindow):
         self.readout.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
         self.statusBar().addPermanentWidget(self.readout, 1)
 
-        self._settings_widgets = [self.port_cb, refresh, self.interval_sb,
+        self._settings_widgets = [self.port_cb, refresh, self.baud_cb, self.interval_sb,
                                   self.r1_le, self.r2_le, self.save_cb, self.dir_le, browse,
                                   self.lang_cb]
         self._fill_ports()
         self._update_ratio()
+
+    def _on_baud_changed(self, *_):
+        self.interval_sb.setMinimum(min_interval_ms(self.baud_cb.currentData()))
+        self._update_interval_info()
+        self._schedule_connect()
 
     def _update_interval_info(self, *_):
         """Näytenopeus ja datamäärä tunnissa valitulla välillä ja kanavamäärällä."""
         if not hasattr(self, "interval_info") or not hasattr(self, "ch_rows"):
             return
         n = sum(r.cb.isChecked() for r in self.ch_rows)
-        rate = min(1000 / self.interval_sb.value(), 1300)  # Arduino lähettää ~1300 pakettia/s
+        rate = min(1000 / self.interval_sb.value(), max_sample_rate(self.baud_cb.currentData()))
         frames_h = rate * 3600
         csv_b = frames_h * (45 + 8 * n)  # aikaleimat µs-tarkkuudella + "x.xxxx," / kanava
         ram_b = frames_h * (8 + 4 * n)   # float64 aika + float32 / kanava
@@ -726,7 +782,10 @@ class MainWindow(QtWidgets.QMainWindow):
         i = self.port_cb.findData(s.value("port", ""))
         if i >= 0:
             self.port_cb.setCurrentIndex(i)
-        self.interval_sb.setValue(int(s.value("interval_ms", 20)))
+        i = self.baud_cb.findData(int(s.value("baud", DEFAULT_BAUD)))
+        if i >= 0:
+            self.baud_cb.setCurrentIndex(i)
+        self.interval_sb.setValue(float(s.value("interval_ms", 20)))
         self.r1_le.setText(str(s.value("r1", "15k")))   # shieldin vastukset (README: Hardware)
         self.r2_le.setText(str(s.value("r2", "1k")))
         self.save_cb.setChecked(s.value("save_csv", "true") in (True, "true"))
@@ -763,6 +822,7 @@ class MainWindow(QtWidgets.QMainWindow):
         s.setValue("pullup", "true" if self.pullup_cb.isChecked() else "false")
         s.setValue("channels", json.dumps(self._ch_cfg))
         s.setValue("port", self.port_cb.currentData() or "")
+        s.setValue("baud", self.baud_cb.currentData())
         s.setValue("interval_ms", self.interval_sb.value())
         s.setValue("r1", self.r1_le.text())
         s.setValue("r2", self.r2_le.text())
@@ -908,6 +968,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._set_conn(tr("connecting", port=chosen or tr("auto")), "gray")
         self.start_btn.setEnabled(False)
 
+        baud = self.baud_cb.currentData()
         if chosen == SIM_PORT:
             self._connector.done.emit(gen, SIM_PORT, "")
             return
@@ -916,13 +977,15 @@ class MainWindow(QtWidgets.QMainWindow):
             ser, err = None, "no ports"
             for port in ports:
                 try:
-                    ser, err = open_board(port)
+                    ser, err = open_board(port, baud)
                 except Exception as e:
                     ser, err = None, f"{port}: {e}"
                 if ser:
                     break
-                if err == "wrong_fw":
-                    err = f"wrong_fw:{port}"
+                if err in ("wrong_fw", "baud_failed"):
+                    err = f"{err}:{port}"
+                    if err.startswith("baud_failed"):
+                        break  # firmware löytyi, nopeus ei toiminut
             self._connector.done.emit(gen, ser, err)
         threading.Thread(target=work, daemon=True).start()
 
@@ -935,6 +998,9 @@ class MainWindow(QtWidgets.QMainWindow):
             if err.startswith("wrong_fw:"):
                 self._set_conn(tr("wrong_fw", port=err.split(":", 1)[1]), "red")
                 self.conn_lbl.setToolTip("")
+            elif err.startswith("baud_failed:"):
+                self._set_conn(tr("baud_failed", baud=self.baud_cb.currentData()), "red")
+                self.conn_lbl.setToolTip("")
             else:
                 self._set_conn(tr("not_connected"), "red")
                 self.conn_lbl.setToolTip(tr("conn_failed", port=self.port_cb.currentText(), e=err))
@@ -946,7 +1012,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._warned = False
         THREAD_ERRORS.clear()
         if ser == SIM_PORT:
-            self.board = SimLink(self._on_packet)
+            self.board = SimLink(self._on_packet, self.baud_cb.currentData())
             text = tr("sim_connected")
         else:
             self.board = SerialLink(ser, self._on_packet)
@@ -963,11 +1029,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self.board.send(b"P" if self.pullup_cb.isChecked() else b"p")
 
     def _on_packet(self, t, analog, digital):
-        """Kutsutaan lukusäikeestä jokaiselle paketille (~1300/s)."""
+        """Kutsutaan lukusäikeestä jokaiselle paketille (jopa ~5000/s)."""
         try:
             self._last_rx = time.time()
-            raw = np.asarray(analog, dtype=np.float64) / 1023
-            self._raw_all = raw
+            self._raw_all = analog  # 0..1023, muunnetaan vasta kun tarvitaan (jopa ~5000 pakettia/s)
             if digital != self._digital:  # digitaalireunat laudan aikaleimalla
                 self._digital = digital
                 for i, pin in enumerate(DIGITAL_PINS):
@@ -985,7 +1050,8 @@ class MainWindow(QtWidgets.QMainWindow):
                 if self._next_keep <= t:  # jäätiin jälkeen (tai ensimmäinen kehys): ei kuroa kiinni
                     self._next_keep = t + self._keep_s
                 if len(self._chans_idx):
-                    self.buf.append(t, raw[self._chans_idx] * self.scale)
+                    raw = np.asarray(analog, dtype=np.float64)[self._chans_idx] / 1023
+                    self.buf.append(t, raw * self.scale)
         except Exception:
             THREAD_ERRORS.append(traceback.format_exc())
 
@@ -1067,7 +1133,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.csv_file = open(path, "w", newline="", encoding="utf-8")
         self.csv_file.write(f"# vref={vref} r1={self.r1_le.text() or '-'} "
                             f"r2={self.r2_le.text() or '-'} ratio={self._ratio_value:.6g} "
-                            f"interval_ms={self.interval_sb.value()}\n")
+                            f"interval_ms={self.interval_sb.value():g} baud={self.baud_cb.currentData()}\n")
         self.csv_writer = csv.writer(self.csv_file)
         self.csv_writer.writerow(["time_unix", "local_time", *[f"{n}_V" for n in self.names]])
         self.csv_written = 0
@@ -1173,7 +1239,7 @@ class MainWindow(QtWidgets.QMainWindow):
         except (ValueError, ZeroDivisionError):
             scale = None
         for ch, r in enumerate(self.ch_rows):
-            raw = self._raw_all[ch] if ch < len(self._raw_all) else np.nan
+            raw = self._raw_all[ch] / 1023 if ch < len(self._raw_all) else np.nan
             if scale is None or np.isnan(raw):
                 r.value.setText("–")
                 r.value.setStyleSheet("")
