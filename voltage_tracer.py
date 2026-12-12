@@ -12,6 +12,7 @@ UI language: Finnish / English (View → Language).
 """
 import csv
 import json
+import signal
 import datetime as dt
 import sys
 import threading
@@ -735,6 +736,16 @@ def main():
         "fi" if QtCore.QLocale.system().name().startswith("fi") else "en")
     app.main_window = MainWindow()
     app.main_window.show()
+
+    # Ctrl+C konsolissa: sulje ikkuna hallitusti (mittaus pysähtyy, CSV ja asetukset tallentuvat).
+    # Qt:n tapahtumasilmukka ei päästä Pythonia käsittelemään signaaleja, joten herätetään se ajastimella.
+    def on_sigint(*_):
+        app.main_window.close()
+        app.quit()
+    signal.signal(signal.SIGINT, on_sigint)
+    wake = QtCore.QTimer()
+    wake.timeout.connect(lambda: None)
+    wake.start(200)
     sys.exit(app.exec())
 
 
