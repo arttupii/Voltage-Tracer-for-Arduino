@@ -2,7 +2,7 @@
 """
 Voltage Tracer for Arduino – logs Arduino analog inputs and plots them on a timeline.
 
-Arduino:  firmware/VoltageTracerFirmata – upload with the Arduino IDE (see README)
+Arduino:  firmware/VoltageTracer – upload with the Arduino IDE (see README)
 Install:  pip install -r requirements.txt
 Run:      python voltage_tracer.py
 
@@ -11,6 +11,7 @@ The cursor line shows all channel values in the status bar.
 UI language: Finnish / English (View → Language).
 """
 import csv
+import struct
 import json
 import signal
 import datetime as dt
@@ -22,20 +23,12 @@ from functools import partial
 from pathlib import Path
 
 import numpy as np
-import pyfirmata2
 import pyqtgraph as pg
+import serial
 import serial.tools.list_ports
 from PySide6 import QtCore, QtGui, QtWidgets
 
-# Näyttönimi -> (pyfirmata2-luokka, analogitulojen määrä)
-BOARD_TYPES = {
-    "Uno / Leonardo (A0–A5)": ("Arduino", 6),
-    "Nano (A0–A7)": ("ArduinoNano", 8),
-    "Mega (A0–A15)": ("ArduinoMega", 16),
-}
-BOARD_TYPES = {k: v for k, v in BOARD_TYPES.items() if hasattr(pyfirmata2, v[0])}
-
-WINDOWS = [("10 s", 10), ("1 min", 60), ("10 min", 600), ("1 h", 3600),
+WINDOWS = [("1 s", 1), ("10 s", 10), ("1 min", 60), ("10 min", 600), ("1 h", 3600),
            ("6 h", 6 * 3600), ("24 h", 24 * 3600), ("7 d", 7 * 24 * 3600)]
 
 LANGUAGES = {"fi": "Suomi", "en": "English"}
@@ -49,13 +42,14 @@ STRINGS = {
     "not_connected": ("Ei yhteyttä – ⟳ yrittää uudelleen", "Not connected – ⟳ retries"),
     "port": ("Portti", "Port"),
     "auto": ("Automaattinen", "Automatic"),
-    "board": ("Lauta", "Board"),
     "interval": ("Näyteväli", "Sample interval"),
-    "interval_tip": ("Tallennusväli, min 20 ms. Firmware lähettää näytteen aina 20 ms välein;\n"
-                     "pidemmällä välillä ohjelma tallentaa vain osan näytteistä.",
-                     "Recording interval, min 20 ms. The firmware always sends a sample every 20 ms;\n"
-                     "with a longer interval the app keeps only some of the samples."),
+    "interval_tip": ("Tallennusväli. Arduino lähettää noin 1300 pakettia sekunnissa;\n"
+                     "ohjelma tallentaa niistä yhden tämän välein.",
+                     "Recording interval. The Arduino sends about 1300 packets per second;\n"
+                     "the app keeps one of them per interval."),
     "ratio": ("Muuntosuhde", "Divider ratio"),
+    "interval_info": ("{rate} näytettä/s · CSV ≈ {csv} · RAM ≈ {ram} / h",
+                      "{rate} samples/s · CSV ≈ {csv} · RAM ≈ {ram} / h"),
     "r1": ("R1 (ylä)", "R1 (top)"),
     "r2": ("R2 (maahan)", "R2 (to GND)"),
     "r_tip": ("Vastuksen arvo ohmeina, esim. 100k, 4k7, 4.7k, 1M, 220.\n"
@@ -64,9 +58,9 @@ STRINGS = {
               "Leave R1 empty if there is no divider."),
     "range": ("Mittausalue", "Input range"),
     "resolution": ("Tarkkuus", "Resolution"),
-    "resolution_tip": ("Yhden ADC-askeleen jännite: mittausalue / 1023 (Firmata, 10 bittiä).\n"
+    "resolution_tip": ("Yhden ADC-askeleen jännite: mittausalue / 1023 (10 bittiä).\n"
                        "Ei sisällä vastusten toleranssia eikä Vrefin virhettä.",
-                       "Voltage of one ADC step: input range / 1023 (Firmata, 10 bits).\n"
+                       "Voltage of one ADC step: input range / 1023 (10 bits).\n"
                        "Does not include resistor tolerance or Vref error."),
     "r_invalid": ("Vastusarvo ei kelpaa.", "Invalid resistor value."),
     "ratio_tip": ("Jännitteenjakajan muuntosuhde = (R1 + R2) / R2\n"
@@ -99,14 +93,14 @@ STRINGS = {
     "vref_lbl": ("{v:.2f} V (AREF, ulkoinen)", "{v:.2f} V (AREF, external)"),
     "vref_tip2": ("Shieldillä AREF saa 3,3 V:n 1 kΩ:n vastuksen (R1) kautta. AREF-pinnin sisäinen\n"
                   "~32 kΩ vastus jakaa jännitteen: 3,3 × 32k / 33k ≈ 3,2 V.\n"
-                  "VoltageTracerFirmata asettaa analogReference(EXTERNAL).",
+                  "VoltageTracer-firmware valitsee aina ulkoisen AREF-referenssin.",
                   "On the shield AREF gets 3.3 V through a 1 kΩ resistor (R1). The AREF pin's\n"
                   "internal ~32 kΩ divides it: 3.3 × 32k / 33k ≈ 3.2 V.\n"
-                  "VoltageTracerFirmata selects analogReference(EXTERNAL)."),
-    "wrong_fw": ("Laudalla on {fw}, ei VoltageTracerFirmata. Mittausta ei käynnistetä "
-                 "(AREF-oikosulun vaara). Lataa firmware/VoltageTracerFirmata Arduino IDE:llä (README).",
-                 "The board runs {fw}, not VoltageTracerFirmata. Measuring is blocked "
-                 "(AREF short risk). Upload firmware/VoltageTracerFirmata with the Arduino IDE (README)."),
+                  "The VoltageTracer firmware always selects the external AREF."),
+    "wrong_fw": ("VoltageTracer-firmwarea ei löytynyt ({port}). Lataa firmware/VoltageTracer "
+                 "Arduino IDE:llä (README).",
+                 "VoltageTracer firmware not found ({port}). Upload firmware/VoltageTracer "
+                 "with the Arduino IDE (README)."),
     "unknown_fw": ("tuntematon firmware", "unknown firmware"),
     "dark": ("Tumma teema", "Dark theme"),
     "error": ("Virhe", "Error"),
@@ -167,7 +161,7 @@ def tr(key, **kw):
     return text.format(**kw) if kw else text
 
 
-THREAD_ERRORS = []  # taustasäikeiden kaatumiset (pyfirmata2:n lukusäie)
+THREAD_ERRORS = []  # taustasäikeiden kaatumiset (sarjaportin lukusäie)
 
 
 def _thread_excepthook(args):
@@ -179,16 +173,128 @@ def _thread_excepthook(args):
 threading.excepthook = _thread_excepthook
 
 SATURATION = 0.998  # raaka-arvo (0..1), jonka yli ADC katsotaan saturoituneeksi
-FIRMATA_INTERVAL_MS = 20  # firmware lähettää kiinteästi 20 ms välein
 # Shieldillä AREF = 3,3 V sarjavastuksen R1 (1k) kautta; AREF-pinnin sisäinen ~32 kΩ maahan jakaa sitä.
-# Firmware käyttää analogReference(EXTERNAL).
+# Firmware valitsee aina ulkoisen AREF-referenssin (ADMUX REFS = 00).
 AREF_SUPPLY, AREF_R1, AREF_RIN = 3.3, 1_000, 32_000
 VREF = round(AREF_SUPPLY * AREF_RIN / (AREF_RIN + AREF_R1), 3)  # ≈ 3.2 V
-FIRMWARE_NAME = "VoltageTracerFirmata"
-DIGITAL_PINS = list(range(2, 10))  # D2–D9, firmware raportoi muutokset
+ANALOG_COUNT = 6                   # A0–A5
+DIGITAL_PINS = list(range(2, 10))  # D2–D9 = paketin digitaalitavun bitit 0..7
 DIGITAL_COLOR = "#4fc3f7"
-SET_PIN_MODE, REPORT_DIGITAL, DIGITAL_MESSAGE = 0xF4, 0xD0, 0x90
-PIN_INPUT, PIN_PULLUP = 0x00, 0x0B
+
+# Firmwaren protokolla (firmware/VoltageTracer/VoltageTracer.ino)
+BAUD = 250_000
+FIRMWARE_ID = b"VoltageTracer 1"
+PACKET = struct.Struct("<BI6HBB")  # 0xAA | micros | A0..A5 | D2..D9 | XOR
+SYNC = 0xAA
+
+
+class SerialLink(threading.Thread):
+    """Lukee firmwaren 19 tavun paketit taustasäikeessä ja muuntaa Arduinon micros()-ajan PC:n kelloon."""
+
+    CLOCK_SLEW = 0.01  # s/s: kuinka nopeasti siirtymä saa kasvaa (resonaattorin ryömintä ≤ 0,5 %)
+
+    def __init__(self, ser, on_packet):
+        super().__init__(daemon=True)
+        self.ser, self.on_packet = ser, on_packet
+        self.running = True
+        self.bad_packets = 0
+        self._wrap = 0
+        self._last_raw = None
+        self._offset = None
+        self._last_now = None
+
+    def _host_time(self, raw_us, now):
+        if self._last_raw is not None and raw_us < self._last_raw:  # micros() pyörähti ympäri (~71 min)
+            self._wrap += 1 << 32
+        self._last_raw = raw_us
+        board_t = (raw_us + self._wrap) / 1e6
+        # PC-aika = laudan aika + siirtymä. Pienin havaittu (now - board_t) on lähimpänä oikeaa,
+        # koska USB-viive vain kasvattaa sitä; siirtymä saa hitaasti kasvaa kellojen ryöminnän takia.
+        candidate = now - board_t
+        if self._offset is None:
+            self._offset = candidate
+        else:
+            self._offset = min(candidate, self._offset + self.CLOCK_SLEW * (now - self._last_now))
+        self._last_now = now
+        return board_t + self._offset
+
+    def run(self):
+        buf = bytearray()
+        try:
+            while self.running:
+                chunk = self.ser.read(self.ser.in_waiting or 1)
+                if not chunk:
+                    continue
+                now = time.time()
+                buf += chunk
+                while True:
+                    i = buf.find(SYNC)
+                    if i < 0:
+                        buf.clear()
+                        break
+                    del buf[:i]
+                    if len(buf) < PACKET.size:
+                        break
+                    pkt = bytes(buf[:PACKET.size])
+                    x = 0
+                    for b in pkt[1:-1]:
+                        x ^= b
+                    if x != pkt[-1]:  # ei paketin alku tai vioittunut: etsi seuraava 0xAA
+                        self.bad_packets += 1
+                        del buf[:1]
+                        continue
+                    del buf[:PACKET.size]
+                    fields = PACKET.unpack(pkt)
+                    self.on_packet(self._host_time(fields[1], now), fields[2:8], fields[8])
+        except Exception:
+            if self.running:
+                THREAD_ERRORS.append(traceback.format_exc())
+
+    def send(self, cmd):
+        try:
+            self.ser.write(cmd)
+        except Exception as e:
+            THREAD_ERRORS.append(f"write {cmd!r}: {e}")
+
+    def close(self):
+        self.running = False
+        try:
+            self.ser.write(b"X")
+        except Exception:
+            pass
+        try:
+            self.ser.close()
+        except Exception:
+            pass
+
+
+def open_board(port, serial_factory=serial.Serial):
+    """Avaa portin ja odottaa tunnisteriviä. Palauttaa (serial, None) tai (None, virhe)."""
+    ser = serial_factory(port, BAUD, timeout=0.1)  # avaaminen resetoi Unon (DTR)
+    try:
+        seen = bytearray()
+        for attempt in range(2):
+            deadline = time.time() + 2.5
+            while time.time() < deadline:
+                seen += ser.read(64)
+                if FIRMWARE_ID in seen:
+                    ser.reset_input_buffer()
+                    return ser, None
+            ser.dtr = False  # ei resetoitunut avattaessa: pulssita DTR kerran
+            time.sleep(0.1)
+            ser.dtr = True
+        ser.close()
+        return None, "wrong_fw"
+    except Exception:
+        ser.close()
+        raise
+
+
+def candidate_ports():
+    """Automaattinen portti: USB-sarjaportit (Arduino ensin)."""
+    ports = [p for p in serial.tools.list_ports.comports() if p.vid is not None]
+    ports.sort(key=lambda p: ("arduino" not in (p.description or "").lower(), p.device))
+    return [p.device for p in ports]
 
 
 def apply_theme(dark):
@@ -343,19 +449,19 @@ class MainWindow(QtWidgets.QMainWindow):
         row.addWidget(self.port_cb, 1)
         row.addWidget(refresh)
         f.addRow(tr("port"), row)
-        self.board_cb = QtWidgets.QComboBox()
-        self.board_cb.addItems(list(BOARD_TYPES))
-        self.board_cb.currentTextChanged.connect(self._build_channel_rows)
-        self.board_cb.currentTextChanged.connect(self._schedule_connect)
         self.port_cb.currentIndexChanged.connect(self._schedule_connect)
-        f.addRow(tr("board"), self.board_cb)
         self.conn_lbl = QtWidgets.QLabel()
         self.conn_lbl.setWordWrap(True)
         f.addRow("", self.conn_lbl)
-        self.interval_sb = QtWidgets.QSpinBox(minimum=FIRMATA_INTERVAL_MS, maximum=3_600_000,
-                                              value=FIRMATA_INTERVAL_MS, singleStep=10, suffix=" ms")
+        self.interval_sb = QtWidgets.QSpinBox(minimum=1, maximum=3_600_000, value=20,
+                                              singleStep=10, suffix=" ms")
         self.interval_sb.setToolTip(tr("interval_tip"))
         f.addRow(tr("interval"), self.interval_sb)
+        self.interval_info = QtWidgets.QLabel()
+        self.interval_info.setStyleSheet("color: gray;")
+        self.interval_info.setToolTip(tr("interval_tip"))
+        f.addRow("", self.interval_info)
+        self.interval_sb.valueChanged.connect(self._update_interval_info)
         vref_lbl = QtWidgets.QLabel(tr("vref_lbl", v=VREF))
         vref_lbl.setToolTip(tr("vref_tip2"))
         f.addRow("Vref", vref_lbl)
@@ -448,11 +554,25 @@ class MainWindow(QtWidgets.QMainWindow):
         self.readout.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
         self.statusBar().addPermanentWidget(self.readout, 1)
 
-        self._settings_widgets = [self.port_cb, refresh, self.board_cb, self.interval_sb,
+        self._settings_widgets = [self.port_cb, refresh, self.interval_sb,
                                   self.r1_le, self.r2_le, self.save_cb, self.dir_le, browse,
                                   self.lang_cb]
         self._fill_ports()
         self._update_ratio()
+
+    def _update_interval_info(self, *_):
+        """Näytenopeus ja datamäärä tunnissa valitulla välillä ja kanavamäärällä."""
+        if not hasattr(self, "interval_info") or not hasattr(self, "ch_rows"):
+            return
+        n = sum(r.cb.isChecked() for r in self.ch_rows)
+        rate = min(1000 / self.interval_sb.value(), 1300)  # Arduino lähettää ~1300 pakettia/s
+        frames_h = rate * 3600
+        csv_b = frames_h * (45 + 8 * n)  # aikaleimat µs-tarkkuudella + "x.xxxx," / kanava
+        ram_b = frames_h * (8 + 4 * n)   # float64 aika + float32 / kanava
+
+        def size(b):
+            return f"{b / 1e9:.1f} GB" if b >= 1e9 else f"{b / 1e6:.0f} MB"
+        self.interval_info.setText(tr("interval_info", rate=f"{rate:.0f}", csv=size(csv_b), ram=size(ram_b)))
 
     def _ratio(self):
         """Palauttaa (vref, muuntosuhde). Virheellinen syöte -> ValueError."""
@@ -495,19 +615,21 @@ class MainWindow(QtWidgets.QMainWindow):
                 w.deleteLater()
         for col, h in enumerate((tr("input"), tr("now"))):
             self.ch_grid.addWidget(QtWidgets.QLabel(f"<b>{h}</b>"), 0, col)
-        n = BOARD_TYPES[self.board_cb.currentText()][1]
+        n = ANALOG_COUNT
         self.ch_rows = [ChannelRow(self.ch_grid, ch + 1, ch) for ch in range(n)]
         for ch, r in enumerate(self.ch_rows):
             enabled = self._ch_cfg.get(str(ch), True)
             if isinstance(enabled, list):  # vanha muoto [enabled, ratio]
                 enabled = enabled[0]
             r.cb.setChecked(bool(enabled))
+            r.cb.toggled.connect(self._update_interval_info)
+        self._update_interval_info()
         row = n + 1
         self.ch_grid.addWidget(QtWidgets.QLabel(f"<b>{tr('digital')}</b>"), row, 0)
         self.pullup_cb = QtWidgets.QCheckBox(tr("pullup"))
         self.pullup_cb.setToolTip(tr("pullup_tip"))
         self.pullup_cb.setChecked(self.settings.value("pullup", "false") in (True, "true"))
-        self.pullup_cb.toggled.connect(self._send_pin_modes)
+        self.pullup_cb.toggled.connect(self._send_pullups)
         self.ch_grid.addWidget(self.pullup_cb, row, 1)
         self.dig_rows = {}
         for i, pin in enumerate(DIGITAL_PINS):
@@ -524,13 +646,10 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _load_settings(self):
         s = self.settings
-        board = s.value("board", "")
-        if board in BOARD_TYPES:
-            self.board_cb.setCurrentText(board)  # rakentaa kanavarivit tallennetuilla arvoilla
         i = self.port_cb.findData(s.value("port", ""))
         if i >= 0:
             self.port_cb.setCurrentIndex(i)
-        self.interval_sb.setValue(int(s.value("interval_ms", FIRMATA_INTERVAL_MS)))
+        self.interval_sb.setValue(int(s.value("interval_ms", 20)))
         self.r1_le.setText(str(s.value("r1", "15k")))   # shieldin vastukset (README: Hardware)
         self.r2_le.setText(str(s.value("r2", "1k")))
         self.save_cb.setChecked(s.value("save_csv", "true") in (True, "true"))
@@ -566,7 +685,6 @@ class MainWindow(QtWidgets.QMainWindow):
         s = self.settings
         s.setValue("pullup", "true" if self.pullup_cb.isChecked() else "false")
         s.setValue("channels", json.dumps(self._ch_cfg))
-        s.setValue("board", self.board_cb.currentText())
         s.setValue("port", self.port_cb.currentData() or "")
         s.setValue("interval_ms", self.interval_sb.value())
         s.setValue("r1", self.r1_le.text())
@@ -702,113 +820,94 @@ class MainWindow(QtWidgets.QMainWindow):
             self._conn_timer.start()
 
     def _connect(self):
-        """Avaa yhteyden taustasäikeessä (pyfirmata2 odottaa laudan resetointia sekunteja)."""
+        """Avaa yhteyden taustasäikeessä (Uno resetoituu avattaessa, tunniste tulee ~1,5 s päästä)."""
         if self.recording or self._closing:
             return
         self._disconnect()
         self._gen += 1
         gen = self._gen
-        cls = getattr(pyfirmata2, BOARD_TYPES[self.board_cb.currentText()][0])
-        port = self.port_cb.currentData() or cls.AUTODETECT
-        self._set_conn(tr("connecting", port=self.port_cb.currentData() or tr("auto")), "gray")
+        chosen = self.port_cb.currentData()
+        ports = [chosen] if chosen else candidate_ports()
+        self._set_conn(tr("connecting", port=chosen or tr("auto")), "gray")
         self.start_btn.setEnabled(False)
 
         def work():
-            try:
-                board, err = cls(port), ""
-                if not getattr(board, "firmware", None):  # kysy nimeä, jos se ei tullut käynnistyksessä
-                    board.send_sysex(pyfirmata2.pyfirmata2.REPORT_FIRMWARE, [])
-                    deadline = time.time() + 1.5
-                    while not board.firmware and time.time() < deadline:
-                        while board.bytes_available():
-                            board.iterate()
-                        time.sleep(0.02)
-            except Exception as e:
-                board, err = None, str(e)
-            self._connector.done.emit(gen, board, err)
+            ser, err = None, "no ports"
+            for port in ports:
+                try:
+                    ser, err = open_board(port)
+                except Exception as e:
+                    ser, err = None, f"{port}: {e}"
+                if ser:
+                    break
+                if err == "wrong_fw":
+                    err = f"wrong_fw:{port}"
+            self._connector.done.emit(gen, ser, err)
         threading.Thread(target=work, daemon=True).start()
 
-    def _on_connected(self, gen, board, err):
+    def _on_connected(self, gen, ser, err):
         if gen != self._gen or self._closing:  # vanhentunut yritys
-            if board is not None:
-                self._close_board(board)
+            if ser is not None:
+                ser.close()
             return
-        if board is None:
-            self._set_conn(tr("not_connected"), "red")
-            self.conn_lbl.setToolTip(tr("conn_failed", port=self.port_cb.currentText(), e=err))
+        if ser is None:
+            if err.startswith("wrong_fw:"):
+                self._set_conn(tr("wrong_fw", port=err.split(":", 1)[1]), "red")
+                self.conn_lbl.setToolTip("")
+            else:
+                self._set_conn(tr("not_connected"), "red")
+                self.conn_lbl.setToolTip(tr("conn_failed", port=self.port_cb.currentText(), e=err))
             return
-        fw = getattr(board, "firmware", None)
-        if fw != FIRMWARE_NAME:
-            # Älä pyydä analogiarvoja: muu firmware käyttää DEFAULT-referenssiä -> AREF-oikosulku
-            self._close_board(board)
-            self._set_conn(tr("wrong_fw", fw=fw or tr("unknown_fw")), "red")
-            self.conn_lbl.setToolTip("")
-            return
-        self.board = board
-        n = min(len(board.analog), len(self.ch_rows))
-        self._raw_all = np.full(n, np.nan)
-        self._last_pin = n - 1
+        self._raw_all = np.full(ANALOG_COUNT, np.nan)
+        self._digital = None
+        self._dig_state = {}
         self._last_rx = time.time()
         self._warned = False
         THREAD_ERRORS.clear()
-        self._dig_state = {}
-        board.add_cmd_handler(DIGITAL_MESSAGE, self._on_digital)  # omat reunat ja aikaleimat
-        board.samplingOn(FIRMATA_INTERVAL_MS)
-        self._send_pin_modes()
-        for port in sorted({p // 8 for p in DIGITAL_PINS}):
-            board.sp.write(bytearray([REPORT_DIGITAL | port, 1]))
-        for ch in range(n):
-            pin = board.analog[ch]
-            pin.register_callback(partial(self._on_sample, ch))
-            pin.enable_reporting()
-        port = getattr(getattr(board, "sp", None), "port", "")
-        self._set_conn(tr("connected", port=port), "#4caf50")
+        self.board = SerialLink(ser, self._on_packet)
+        self.board.start()
+        self._send_pullups()
+        self.board.send(b"S")
+        self._set_conn(tr("connected", port=ser.port), "#4caf50")
         self.conn_lbl.setToolTip("")
         self.start_btn.setEnabled(True)
 
-    def _send_pin_modes(self, *_):
-        """D2–D9 tuloiksi, ylösvedoilla tai ilman (firmware ohittaa muut pinnit)."""
-        if self.board is None:
-            return
-        mode = PIN_PULLUP if self.pullup_cb.isChecked() else PIN_INPUT
-        try:
-            for pin in DIGITAL_PINS:
-                self.board.sp.write(bytearray([SET_PIN_MODE, pin, mode]))
-        except Exception as e:
-            THREAD_ERRORS.append(f"SET_PIN_MODE: {e}")
+    def _send_pullups(self, *_):
+        if self.board is not None:
+            self.board.send(b"P" if self.pullup_cb.isChecked() else b"p")
 
-    def _on_digital(self, port_nr, lsb, msb):
-        """DIGITAL_MESSAGE pyfirmata2:n säikeestä: koko portin tila, tallennetaan vain muutokset."""
+    def _on_packet(self, t, analog, digital):
+        """Kutsutaan lukusäikeestä jokaiselle paketille (~1300/s)."""
         try:
-            mask = lsb | (msb << 7)
-            now = time.time()
-            for pin in DIGITAL_PINS:
-                if pin // 8 != port_nr:
-                    continue
-                value = (mask >> (pin % 8)) & 1
-                if self._dig_state.get(pin) == value:
-                    continue
-                self._dig_state[pin] = value
-                if self.recording and pin in self.dbufs:
-                    self.dbufs[pin].append(now, value)
-                    with self._dig_lock:
-                        self._dig_pending.append((now, pin, value))
+            self._last_rx = time.time()
+            raw = np.asarray(analog, dtype=np.float64) / 1023
+            self._raw_all = raw
+            if digital != self._digital:  # digitaalireunat laudan aikaleimalla
+                self._digital = digital
+                for i, pin in enumerate(DIGITAL_PINS):
+                    value = (digital >> i) & 1
+                    if self._dig_state.get(pin) == value:
+                        continue
+                    self._dig_state[pin] = value
+                    if self.recording and pin in self.dbufs:
+                        self.dbufs[pin].append(t, value)
+                        with self._dig_lock:
+                            self._dig_pending.append((t, pin, value))
+            # analogit: yksi kehys tallennusväliä kohden
+            if self.recording and t >= self._next_keep:
+                self._next_keep += self._keep_s
+                if self._next_keep <= t:  # jäätiin jälkeen (tai ensimmäinen kehys): ei kuroa kiinni
+                    self._next_keep = t + self._keep_s
+                if len(self._chans_idx):
+                    self.buf.append(t, raw[self._chans_idx] * self.scale)
         except Exception:
             THREAD_ERRORS.append(traceback.format_exc())
-
-    @staticmethod
-    def _close_board(board):
-        for fn in (board.samplingOff, board.exit):
-            try:
-                fn()
-            except Exception:
-                pass
 
     def _disconnect(self):
         self._gen += 1  # mitätöi kesken olevat yhdistämiset
         if self.board is not None:
-            board, self.board = self.board, None
-            self._close_board(board)
+            link, self.board = self.board, None
+            link.close()
         self._raw_all = np.zeros(0)
         self._dig_state = {}
         if hasattr(self, "start_btn") and not self.recording:
@@ -840,7 +939,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.names = [f"A{ch}" for ch in sel]
         self.scale = np.float32(vref * ratio)
         self._keep_s = self.interval_sb.value() / 1000
-        self._last_kept = 0.0
+        self._next_keep = 0.0
         self.buf = DataBuffer(len(sel))
         self.dbufs = {pin: DataBuffer(1, capacity=1000) for pin in dsel}
         self._build_plots(self.names, [vref * ratio] * len(sel), self.chans, dsel)
@@ -861,23 +960,6 @@ class MainWindow(QtWidgets.QMainWindow):
                     self._dig_pending.append((t0, pin, self._dig_state[pin]))
         self.recording = True
         self._set_running(True)
-
-    def _on_sample(self, ch, value):
-        """Kutsutaan pyfirmata2:n säikeestä. value = 0..1 (ADC / 1023)."""
-        if value is None:
-            return
-        try:
-            self._raw_all[ch] = value
-            # Firmata raportoi pinnit nousevassa järjestyksessä: viimeinen pinni sulkee kehyksen
-            if ch == self._last_pin:
-                now = time.time()
-                self._last_rx = now
-                # harvennus: puolen Firmata-välin toleranssi ajoituksen jitterille
-                if self.recording and now - self._last_kept >= self._keep_s - FIRMATA_INTERVAL_MS / 2000:
-                    self._last_kept = now
-                    self.buf.append(now, self._raw_all[self._chans_idx] * self.scale)
-        except Exception:
-            THREAD_ERRORS.append(traceback.format_exc())
 
     def _stop(self):
         self.recording = False
@@ -916,8 +998,8 @@ class MainWindow(QtWidgets.QMainWindow):
             with self._dig_lock:
                 events, self._dig_pending = self._dig_pending, []
             for ti, pin, value in events:
-                stamp = dt.datetime.fromtimestamp(ti).isoformat(sep=" ", timespec="milliseconds")
-                self.dcsv_writer.writerow([f"{ti:.3f}", stamp, f"D{pin}", value])
+                stamp = dt.datetime.fromtimestamp(ti).isoformat(sep=" ", timespec="microseconds")
+                self.dcsv_writer.writerow([f"{ti:.6f}", stamp, f"D{pin}", value])
             if events:
                 self.dcsv_file.flush()
         if not (self.csv_writer and self.buf):
@@ -926,8 +1008,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if len(t) <= self.csv_written:
             return
         for ti, row in zip(t[self.csv_written:], v[self.csv_written:]):
-            stamp = dt.datetime.fromtimestamp(ti).isoformat(sep=" ", timespec="milliseconds")
-            self.csv_writer.writerow([f"{ti:.3f}", stamp, *(f"{x:.4f}" for x in row)])
+            stamp = dt.datetime.fromtimestamp(ti).isoformat(sep=" ", timespec="microseconds")
+            self.csv_writer.writerow([f"{ti:.6f}", stamp, *(f"{x:.4f}" for x in row)])
         self.csv_written = len(t)
         self.csv_file.flush()
 
@@ -982,8 +1064,7 @@ class MainWindow(QtWidgets.QMainWindow):
     # ---------- päivitys ----------
     def _check_alive(self):
         """Varoittaa, jos lukusäie on kaatunut tai Arduinolta ei tule dataa."""
-        thread = getattr(self.board, "samplerThread", None)
-        dead = thread is not None and not thread.is_alive()
+        dead = not self.board.is_alive()
         silent = time.time() - self._last_rx
         if dead or THREAD_ERRORS:
             self.statusBar().setStyleSheet("color: red;")

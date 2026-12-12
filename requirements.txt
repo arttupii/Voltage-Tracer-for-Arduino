@@ -1,4 +1,4 @@
-pyfirmata2
+pyserial
 pyqtgraph
 PySide6
 numpy
