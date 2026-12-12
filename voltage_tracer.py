@@ -77,22 +77,15 @@ class ChannelRow:
     def __init__(self, grid, row, ch):
         self.cb = QtWidgets.QCheckBox(f"A{ch}", checked=True)
         self.cb.setStyleSheet(f"color: {channel_color(ch).name()}; font-weight: bold;")
-        self.ratio = QtWidgets.QDoubleSpinBox(decimals=3, minimum=0.001, maximum=10000,
-                                              value=1.0, singleStep=0.1)
-        self.ratio.setToolTip("Jännitteenjakajan muuntosuhde = (R1 + R2) / R2\n"
-                              "R1 = ylävastus, R2 = vastus maahan.\n"
-                              "Esim. 100k / 10k → 11")
         self.value = QtWidgets.QLabel("–")
         self.value.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
         self.value.setMinimumWidth(80)
         self.value.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
         grid.addWidget(self.cb, row, 0)
-        grid.addWidget(self.ratio, row, 1)
-        grid.addWidget(self.value, row, 2)
+        grid.addWidget(self.value, row, 1)
 
     def set_enabled(self, on):
         self.cb.setEnabled(on)
-        self.ratio.setEnabled(on)
 
 
 class MainWindow(QtWidgets.QMainWindow):
@@ -143,6 +136,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.vref_cb.setToolTip("ADC:n referenssijännite. Tarkkuutta varten mittaa todellinen\n"
                                 "5 V / AREF yleismittarilla ja kirjoita arvo tähän.")
         f.addRow("Vref (V)", self.vref_cb)
+        self.ratio_sb = QtWidgets.QDoubleSpinBox(decimals=3, minimum=0.001, maximum=10000,
+                                                 value=1.0, singleStep=0.1)
+        self.ratio_sb.setToolTip("Jännitteenjakajan muuntosuhde = (R1 + R2) / R2\n"
+                                 "R1 = ylävastus, R2 = vastus maahan.\n"
+                                 "Esim. 100k / 10k → 11")
+        f.addRow("Muuntosuhde", self.ratio_sb)
         lay.addWidget(g)
 
         g = QtWidgets.QGroupBox("Kanavat")
@@ -209,7 +208,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.statusBar().addPermanentWidget(self.readout, 1)
 
         self._settings_widgets = [self.port_cb, refresh, self.board_cb, self.interval_sb,
-                                  self.vref_cb, self.save_cb, self.dir_le, browse]
+                                  self.vref_cb, self.ratio_sb, self.save_cb, self.dir_le, browse]
         self._fill_ports()
 
     def _fill_ports(self):
@@ -223,14 +222,15 @@ class MainWindow(QtWidgets.QMainWindow):
             w = self.ch_grid.takeAt(0).widget()
             if w:
                 w.deleteLater()
-        for col, h in enumerate(("Tulo", "Muuntosuhde", "Nyt")):
+        for col, h in enumerate(("Tulo", "Nyt")):
             self.ch_grid.addWidget(QtWidgets.QLabel(f"<b>{h}</b>"), 0, col)
         n = BOARD_TYPES[self.board_cb.currentText()][1]
         self.ch_rows = [ChannelRow(self.ch_grid, ch + 1, ch) for ch in range(n)]
         for ch, r in enumerate(self.ch_rows):
-            enabled, ratio = self._ch_cfg.get(str(ch), (True, 1.0))
+            enabled = self._ch_cfg.get(str(ch), True)
+            if isinstance(enabled, list):  # vanha muoto [enabled, ratio]
+                enabled = enabled[0]
             r.cb.setChecked(bool(enabled))
-            r.ratio.setValue(float(ratio))
 
     # ---------- asetukset ----------
     def _read_json(self, key, default):
@@ -249,6 +249,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.port_cb.setCurrentIndex(i)
         self.interval_sb.setValue(int(s.value("interval_ms", self.interval_sb.value())))
         self.vref_cb.setCurrentText(str(s.value("vref", self.vref_cb.currentText())))
+        self.ratio_sb.setValue(float(s.value("ratio", self.ratio_sb.value())))
         self.save_cb.setChecked(s.value("save_csv", "true") in (True, "true"))
         self.dir_le.setText(str(s.value("csv_dir", self.dir_le.text())))
         self.window_cb.setCurrentIndex(int(s.value("window_idx", self.window_cb.currentIndex())))
@@ -260,13 +261,14 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _save_settings(self):
         for ch, r in enumerate(self.ch_rows):
-            self._ch_cfg[str(ch)] = [r.cb.isChecked(), r.ratio.value()]
+            self._ch_cfg[str(ch)] = r.cb.isChecked()
         s = self.settings
         s.setValue("channels", json.dumps(self._ch_cfg))
         s.setValue("board", self.board_cb.currentText())
         s.setValue("port", self.port_cb.currentData() or "")
         s.setValue("interval_ms", self.interval_sb.value())
         s.setValue("vref", self.vref_cb.currentText())
+        s.setValue("ratio", self.ratio_sb.value())
         s.setValue("save_csv", "true" if self.save_cb.isChecked() else "false")
         s.setValue("csv_dir", self.dir_le.text())
         s.setValue("window_idx", self.window_cb.currentIndex())
@@ -359,7 +361,8 @@ class MainWindow(QtWidgets.QMainWindow):
             vref = float(self.vref_cb.currentText().replace(",", "."))
         except ValueError:
             return self._error("Vref ei ole luku.")
-        sel = [(ch, r.ratio.value()) for ch, r in enumerate(self.ch_rows) if r.cb.isChecked()]
+        ratio = self.ratio_sb.value()
+        sel = [(ch, ratio) for ch, r in enumerate(self.ch_rows) if r.cb.isChecked()]
         if not sel:
             return self._error("Valitse vähintään yksi kanava.")
         self._save_settings()
@@ -431,8 +434,8 @@ class MainWindow(QtWidgets.QMainWindow):
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"jannite_{dt.datetime.now():%Y%m%d_%H%M%S}.csv"
         self.csv_file = open(path, "w", newline="", encoding="utf-8")
-        ratios = " ".join(f"A{ch}_ratio={r}" for ch, r in sel)
-        self.csv_file.write(f"# vref={vref} interval_ms={self.interval_sb.value()} {ratios}\n")
+        self.csv_file.write(f"# vref={vref} ratio={self.ratio_sb.value()} "
+                            f"interval_ms={self.interval_sb.value()}\n")
         self.csv_writer = csv.writer(self.csv_file)
         self.csv_writer.writerow(["time_unix", "local_time", *[f"{n}_V" for n in self.names]])
         self.csv_written = 0

@@ -6,13 +6,13 @@ The Arduino runs the stock **StandardFirmata** sketch; all logic is in a Python 
 ## Features
 
 - Records all (or selected) analog inputs A0–A5 / A0–A7 / A0–A15
-- Selectable ADC reference voltage (Vref) and a per-channel divider ratio `(R1 + R2) / R2`
+- Selectable ADC reference voltage (Vref) and a common divider ratio `(R1 + R2) / R2`
 - Stacked per-channel plots on a shared, zoomable time axis (pyqtgraph, peak downsampling – fast with hours of data)
 - Follow mode with a 10 s … 7 day window, or full-history view
 - Cursor readout of all channels at the mouse position
 - Continuous CSV logging (flushed while running) and reopening of saved logs
 - ADC saturation indicator
-- Settings (port, board, Vref, channels, ratios, CSV folder, view, window size) are remembered between sessions
+- Settings (port, board, Vref, ratio, channels, CSV folder, view, window size) are remembered between sessions
 
 ## Setup
 
@@ -26,7 +26,7 @@ python voltage_tracer.py
 
 ## Usage
 
-Pick the port (or *Automaattinen*), board type, sample interval, Vref and divider ratios, then press **Aloita**.
+Pick the port (or *Automaattinen*), board type, sample interval, Vref and divider ratio, then press **Aloita**.
 Mouse wheel zooms time, drag pans, right-click opens the view menu.
 
 ## Notes
@@ -41,7 +41,7 @@ Settings are stored with QSettings: Windows registry `HKCU\Software\arttupii\Vol
 ## CSV format
 
 ```
-# vref=5.0 interval_ms=20 A0_ratio=11.0 A1_ratio=1.0
+# vref=5.0 ratio=11.0 interval_ms=20
 time_unix,local_time,A0_V,A1_V
 1797069779.588,2026-12-12 12:02:59.588,2.5000,4.1830
 ```
