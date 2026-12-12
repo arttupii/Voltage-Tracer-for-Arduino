@@ -88,6 +88,12 @@ STRINGS = {
     "window": ("Ikkuna", "Window"),
     "yauto": ("Y-akseli automaattisesti", "Auto-scale Y axis"),
     "all": ("Koko historia", "Full history"),
+    "screenshot": ("Kuvakaappaus kuvaajista", "Screenshot of the plots"),
+    "screenshot_tip": ("Tallentaa kuvaajat PNG-kuvana tallennuskansioon ja kopioi kuvan leikepöydälle (Ctrl+Shift+S).",
+                       "Saves the plots as a PNG to the output folder and copies the image to the clipboard (Ctrl+Shift+S)."),
+    "screenshot_file": ("kuvaaja", "plot"),
+    "screenshot_saved": ("Kuva tallennettu ja kopioitu leikepöydälle: {path}",
+                         "Image saved and copied to the clipboard: {path}"),
     "language": ("Kieli", "Language"),
     "digital": ("Digitaali", "Digital"),
     "pullup": ("Ylösvetovastukset", "Pull-ups"),
@@ -448,6 +454,37 @@ class Connector(QtCore.QObject):
 
 
 
+class Section(QtWidgets.QWidget):
+    """Sivupaneelin ryhmä, jonka voi pienentää otsikosta (▾ / ▸)."""
+
+    toggled = QtCore.Signal(str, bool)
+
+    def __init__(self, key, title):
+        super().__init__()
+        self.key = key
+        self.header = QtWidgets.QToolButton(text=title, checkable=True, checked=True, autoRaise=True)
+        self.header.setToolButtonStyle(QtCore.Qt.ToolButtonTextBesideIcon)
+        self.header.setArrowType(QtCore.Qt.DownArrow)
+        self.header.setSizePolicy(QtWidgets.QSizePolicy.Expanding, QtWidgets.QSizePolicy.Fixed)
+        self.header.setStyleSheet("QToolButton { font-weight: bold; text-align: left; border: none; }")
+        self.body = QtWidgets.QFrame()
+        self.body.setFrameShape(QtWidgets.QFrame.StyledPanel)
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(2)
+        lay.addWidget(self.header)
+        lay.addWidget(self.body)
+        self.header.toggled.connect(self._on_toggled)
+
+    def _on_toggled(self, open_):
+        self.body.setVisible(open_)
+        self.header.setArrowType(QtCore.Qt.DownArrow if open_ else QtCore.Qt.RightArrow)
+        self.toggled.emit(self.key, open_)
+
+    def set_open(self, open_):
+        self.header.setChecked(open_)
+
+
 class ChannelRow:
     def __init__(self, grid, row, ch):
         self.cb = QtWidgets.QCheckBox(f"A{ch}", checked=True)
@@ -509,6 +546,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.csv_written = 0
         self.settings = QtCore.QSettings()
         self._ch_cfg = self._read_json("channels", {})
+        self._collapsed = set(self._read_json("collapsed", []))  # pienennetyt sivupaneelin ryhmät
         self._build_ui()
         self.resize(1400, 850)
         self._load_settings()
@@ -523,9 +561,10 @@ class MainWindow(QtWidgets.QMainWindow):
     def _build_ui(self):
         side = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(side)
+        self.sections = {}
 
-        g = QtWidgets.QGroupBox(tr("conn"))
-        f = QtWidgets.QFormLayout(g)
+        g = self._section("conn")
+        f = QtWidgets.QFormLayout(g.body)
         self.port_cb = QtWidgets.QComboBox()
         refresh = QtWidgets.QToolButton(text="⟳")
         refresh.setToolTip(tr("refresh_tip"))
@@ -567,14 +606,14 @@ class MainWindow(QtWidgets.QMainWindow):
         f.addRow(tr("resolution"), self.res_lbl)
         lay.addWidget(g)
 
-        g = QtWidgets.QGroupBox(tr("channels"))
-        self.ch_grid = QtWidgets.QGridLayout(g)
+        g = self._section("channels")
+        self.ch_grid = QtWidgets.QGridLayout(g.body)
         self.ch_rows = []
         lay.addWidget(g)
         self._build_channel_rows()
 
-        g = QtWidgets.QGroupBox(tr("recording"))
-        f = QtWidgets.QFormLayout(g)
+        g = self._section("recording")
+        f = QtWidgets.QFormLayout(g.body)
         self.save_cb = QtWidgets.QCheckBox(tr("save_csv"), checked=True)
         f.addRow(self.save_cb)
         self.dir_le = QtWidgets.QLineEdit(str(Path.home() / tr("default_dir")))
@@ -594,8 +633,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.open_btn.clicked.connect(self._load_csv)
         lay.addWidget(self.open_btn)
 
-        g = QtWidgets.QGroupBox(tr("view"))
-        f = QtWidgets.QFormLayout(g)
+        g = self._section("view")
+        f = QtWidgets.QFormLayout(g.body)
         self.follow_cb = QtWidgets.QCheckBox(tr("follow"), checked=True)
         f.addRow(self.follow_cb)
         self.window_cb = QtWidgets.QComboBox()
@@ -610,6 +649,11 @@ class MainWindow(QtWidgets.QMainWindow):
         all_btn = QtWidgets.QPushButton(tr("all"))
         all_btn.clicked.connect(self._show_all)
         f.addRow(all_btn)
+        shot_btn = QtWidgets.QPushButton(tr("screenshot"))
+        shot_btn.setToolTip(tr("screenshot_tip"))
+        shot_btn.clicked.connect(self._screenshot)
+        f.addRow(shot_btn)
+        QtGui.QShortcut(QtGui.QKeySequence("Ctrl+Shift+S"), self, activated=self._screenshot)
         self.dark_cb = QtWidgets.QCheckBox(tr("dark"))
         self.dark_cb.setChecked(self.settings.value("dark", "true") in (True, "true"))
         self.dark_cb.toggled.connect(apply_theme)
@@ -678,6 +722,34 @@ class MainWindow(QtWidgets.QMainWindow):
         self.range_lbl.setText(f"0 – {vref * ratio:.4g} V")
         step = vref * ratio / ADC_MAX
         self.res_lbl.setText(f"{step * 1000:.3g} mV" if step < 1 else f"{step:.3g} V")
+
+    def _screenshot(self):
+        """Kuvaajat PNG:ksi tallennuskansioon ja leikepöydälle."""
+        pix = self.glw.grab()
+        QtWidgets.QApplication.clipboard().setPixmap(pix)
+        try:
+            folder = Path(self.dir_le.text()).expanduser()
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / f"{tr('screenshot_file')}_{dt.datetime.now():%Y%m%d_%H%M%S}.png"
+            if not pix.save(str(path), "PNG"):
+                raise OSError(path)
+        except OSError as e:
+            return self._error(tr("csv_failed", e=e).replace("CSV", "PNG"))
+        self.statusBar().showMessage(tr("screenshot_saved", path=path), 10000)
+
+    def _section(self, key):
+        sec = Section(key, tr(key))
+        sec.set_open(key not in self._collapsed)
+        sec.toggled.connect(self._on_section_toggled)
+        self.sections[key] = sec
+        return sec
+
+    def _on_section_toggled(self, key, open_):
+        if open_:
+            self._collapsed.discard(key)
+        else:
+            self._collapsed.add(key)
+        self.settings.setValue("collapsed", json.dumps(sorted(self._collapsed)))
 
     def _fill_ports(self):
         current = self.port_cb.currentData()
