@@ -65,6 +65,7 @@ Mouse wheel zooms time, drag pans, right-click opens the view menu.
   | 250000 | ≈ 1300 | 0.8 ms |
   | 500000 | ≈ 2600 | 0.4 ms |
   | 1000000 | ≈ 5300 | 0.2 ms |
+  | 2000000 | ≈ 10500 | 0.1 ms |
 
   The app keeps one frame per sample interval and shows the resulting CSV and RAM growth per hour next to it
   (e.g. 20 ms / 6 channels ≈ 17 MB CSV and 6 MB RAM, 1 ms ≈ 335 MB and 115 MB per hour).
@@ -77,12 +78,14 @@ Mouse wheel zooms time, drag pans, right-click opens the view menu.
 
 After reset the board runs at **115200 baud**, prints `VoltageTracer 1` and waits for single-character commands:
 `S` start streaming, `X` stop, `P` / `p` pull-ups on D2–D9 on / off, and `B` + speed to change the baud rate:
-`B1` 115200, `B2` 250000, `B5` 500000, `BM` 1000000. The board finishes sending at the old speed, switches, and prints
+`B1` 115200, `B2` 250000, `B5` 500000, `BM` 1000000, `BD` 2000000. The board finishes sending at the old speed, switches, and prints
 `VoltageTracer 1` again at the new speed; the app switches its port at the same time and waits for that line
-(250k, 500k and 1M are exact from 16 MHz; a reset always returns to 115200).
+(250k, 500k, 1M and 2M are exact from 16 MHz; 2M is the ATmega328P's maximum and needs a 16U2, CH340 or FTDI converter –
+not a CP2102; a reset always returns to 115200).
 
-While streaming the ADC converts A0–A5 round-robin without blocking, and a 19-byte little-endian packet is sent whenever the
-serial buffer has room (one packet's space is always kept free) and immediately when a digital input changes:
+While streaming the ADC converts A0–A5 round-robin without blocking, and 19-byte little-endian packets are written back to
+back straight to the UART data register (no transmit interrupt per byte). A digital change gets its own packet with the time it
+was seen (up to 8 changes are queued while a packet is going out):
 
 | Bytes | Field |
 |---|---|

@@ -55,9 +55,11 @@ STRINGS = {
                      "Analog values update ~1600 times/s, digital inputs in every packet."),
     "baud": ("Nopeus", "Speed"),
     "baud_tip": ("Sarjayhteyden nopeus. Arduino käynnistyy aina 115200 baudilla ja vaihtaa\n"
-                 "tähän nopeuteen ohjelman pyynnöstä. 250k, 500k ja 1M ovat tarkkoja 16 MHz:n kellosta.",
+                 "tähän nopeuteen ohjelman pyynnöstä. 250k, 500k, 1M ja 2M ovat tarkkoja 16 MHz:n kellosta.\n"
+                 "2M ei toimi CP2102-muuntimella (max 921600).",
                  "Serial speed. The Arduino always starts at 115200 baud and switches to this\n"
-                 "speed when the app asks. 250k, 500k and 1M are exact from the 16 MHz clock."),
+                 "speed when the app asks. 250k, 500k, 1M and 2M are exact from the 16 MHz clock.\n"
+                 "2M does not work with a CP2102 converter (max 921600)."),
     "baud_failed": ("Nopeuden vaihto {baud} baudiin epäonnistui – kokeile pienempää nopeutta.",
                     "Switching to {baud} baud failed – try a lower speed."),
     "ratio": ("Muuntosuhde", "Divider ratio"),
@@ -196,7 +198,7 @@ DIGITAL_COLOR = "#4fc3f7"
 
 # Firmwaren protokolla (firmware/VoltageTracer/VoltageTracer.ino)
 START_BAUD = 115_200  # Arduino aloittaa aina tällä
-BAUDS = {115_200: b"1", 250_000: b"2", 500_000: b"5", 1_000_000: b"M"}  # nopeus -> 'B'-komennon merkki
+BAUDS = {115_200: b"1", 250_000: b"2", 500_000: b"5", 1_000_000: b"M", 2_000_000: b"D"}  # nopeus -> 'B'-komennon merkki
 DEFAULT_BAUD = 1_000_000
 FIRMWARE_ID = b"VoltageTracer 1"
 PACKET = struct.Struct("<BI6HBB")  # 0xAA | micros | A0..A5 | D2..D9 | XOR
