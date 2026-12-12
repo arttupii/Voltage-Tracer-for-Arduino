@@ -945,7 +945,7 @@ class MainWindow(QtWidgets.QMainWindow):
             curve = p.plot(pen=pg.mkPen(channel_color(color_idx[i]), width=1), connect="finite")
             vline = pg.InfiniteLine(angle=90, movable=False, pen=pg.mkPen((200, 200, 200, 110)))
             p.addItem(vline, ignoreBounds=True)
-            p.vb.sigRangeChangedManually.connect(lambda *_: self.follow_cb.setChecked(False))
+            p.vb.sigRangeChangedManually.connect(lambda *_, p=p: self._manual_range(p))
             self.plots.append(p)
             self.curves.append(curve)
             self.vlines.append(vline)
@@ -964,7 +964,7 @@ class MainWindow(QtWidgets.QMainWindow):
             curve = p.plot(pen=pg.mkPen(DIGITAL_COLOR, width=1))
             vline = pg.InfiniteLine(angle=90, movable=False, pen=pg.mkPen((200, 200, 200, 110)))
             p.addItem(vline, ignoreBounds=True)
-            p.vb.sigRangeChangedManually.connect(lambda *_: self.follow_cb.setChecked(False))
+            p.vb.sigRangeChangedManually.connect(lambda *_, p=p: self._manual_range(p))
             self.plots.append(p)
             self.dcurves.append(curve)
             self.dplots.append(p)
@@ -974,6 +974,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self._xref = self.plots[0] if self.plots else None
         self._apply_visibility()
         self._apply_y()
+
+    def _manual_range(self, p):
+        """Käyttäjä zoomasi tai siirsi kaistaa: seuranta pois (paitsi FFT-kaistalla, jolla ei ole aika-akselia)."""
+        if p not in self._fft_plots:
+            self.follow_cb.setChecked(False)
 
     def _setup_fft(self):
         """pyqtgraph:n Plot Options → FFT: kaista irti aika-akselista ja seurannasta niin kauan kuin FFT on päällä."""
