@@ -45,6 +45,18 @@ Mouse wheel zooms time, drag pans, right-click opens the view menu.
 
 Settings are stored with QSettings: Windows registry `HKCU\Software\arttupii\VoltageTracer`, macOS `~/Library/Preferences/com.arttupii.VoltageTracer.plist`, Linux `~/.config/arttupii/VoltageTracer.conf`.
 
+## Hardware
+
+Arduino Uno shield: six input channels A0–A5, each with a voltage divider (R3–R8 top, R11–R16 to GND) and a Zener clamp diode (D3–D8). Inputs on JP1, ground on JP2. Designed in Fusion Electronics, 2-layer board, 68.6 mm wide.
+
+| Schematic | PCB |
+|---|---|
+| ![Schematic](hardware/schematic.png) | ![PCB](hardware/pcb.png) |
+
+- `hardware/jannitemittari_gerber.zip` – Gerber + drill files, ready to upload to a PCB manufacturer
+- `hardware/gerber/` – the same files unzipped
+- `hardware/assembly/` – BOM and pick-and-place
+
 ## CSV format
 
 ```
