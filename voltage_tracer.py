@@ -65,9 +65,9 @@ STRINGS = {
     "range": ("Mittausalue", "Input range"),
     "resolution": ("Tarkkuus", "Resolution"),
     "resolution_tip": ("Yhden ADC-askeleen jännite: mittausalue / 1023 (Firmata, 10 bittiä).\n"
-                       "Ei sisällä vastusten toleranssia eikä 3,3 V:n virhettä.",
+                       "Ei sisällä vastusten toleranssia eikä Vrefin virhettä.",
                        "Voltage of one ADC step: input range / 1023 (Firmata, 10 bits).\n"
-                       "Does not include resistor tolerance or 3.3 V error."),
+                       "Does not include resistor tolerance or Vref error."),
     "r_invalid": ("Vastusarvo ei kelpaa.", "Invalid resistor value."),
     "ratio_tip": ("Jännitteenjakajan muuntosuhde = (R1 + R2) / R2\n"
                   "R1 = ylävastus, R2 = vastus maahan.\nEsim. 15k / 1k → 16",
@@ -90,11 +90,19 @@ STRINGS = {
     "yauto": ("Y-akseli automaattisesti", "Auto-scale Y axis"),
     "all": ("Koko historia", "Full history"),
     "language": ("Kieli", "Language"),
-    "vref_lbl": ("3,3 V (AREF, ulkoinen)", "3.3 V (AREF, external)"),
-    "vref_tip2": ("Shieldillä AREF on kytketty 3,3 V:iin. VoltageTracerFirmata asettaa\n"
-                  "analogReference(EXTERNAL) ennen ensimmäistä mittausta.",
-                  "The shield ties AREF to 3.3 V. VoltageTracerFirmata sets\n"
-                  "analogReference(EXTERNAL) before the first measurement."),
+    "digital": ("Digitaali", "Digital"),
+    "pullup": ("Ylösvetovastukset", "Pull-ups"),
+    "pullup_tip": ("Kytkee ATmegan sisäiset ylösvetovastukset (~35 kΩ) tuloihin D2–D9.\n"
+                   "Pitää kytkemättömät tulot ykkösenä eikä kohinana.",
+                   "Enables the ATmega's internal pull-ups (~35 kΩ) on D2–D9.\n"
+                   "Keeps unconnected inputs at 1 instead of floating."),
+    "vref_lbl": ("{v:.2f} V (AREF, ulkoinen)", "{v:.2f} V (AREF, external)"),
+    "vref_tip2": ("Shieldillä AREF saa 3,3 V:n 1 kΩ:n vastuksen (R1) kautta. AREF-pinnin sisäinen\n"
+                  "~32 kΩ vastus jakaa jännitteen: 3,3 × 32k / 33k ≈ 3,2 V.\n"
+                  "VoltageTracerFirmata asettaa analogReference(EXTERNAL).",
+                  "On the shield AREF gets 3.3 V through a 1 kΩ resistor (R1). The AREF pin's\n"
+                  "internal ~32 kΩ divides it: 3.3 × 32k / 33k ≈ 3.2 V.\n"
+                  "VoltageTracerFirmata selects analogReference(EXTERNAL)."),
     "wrong_fw": ("Laudalla on {fw}, ei VoltageTracerFirmata. Mittausta ei käynnistetä "
                  "(AREF-oikosulun vaara). Lataa firmware/VoltageTracerFirmata Arduino IDE:llä (README).",
                  "The board runs {fw}, not VoltageTracerFirmata. Measuring is blocked "
@@ -172,8 +180,15 @@ threading.excepthook = _thread_excepthook
 
 SATURATION = 0.998  # raaka-arvo (0..1), jonka yli ADC katsotaan saturoituneeksi
 FIRMATA_INTERVAL_MS = 20  # firmware lähettää kiinteästi 20 ms välein
-VREF = 3.3  # shieldillä AREF = 3,3 V, firmware käyttää analogReference(EXTERNAL)
+# Shieldillä AREF = 3,3 V sarjavastuksen R1 (1k) kautta; AREF-pinnin sisäinen ~32 kΩ maahan jakaa sitä.
+# Firmware käyttää analogReference(EXTERNAL).
+AREF_SUPPLY, AREF_R1, AREF_RIN = 3.3, 1_000, 32_000
+VREF = round(AREF_SUPPLY * AREF_RIN / (AREF_RIN + AREF_R1), 3)  # ≈ 3.2 V
 FIRMWARE_NAME = "VoltageTracerFirmata"
+DIGITAL_PINS = list(range(2, 10))  # D2–D9, firmware raportoi muutokset
+DIGITAL_COLOR = "#4fc3f7"
+SET_PIN_MODE, REPORT_DIGITAL, DIGITAL_MESSAGE = 0xF4, 0xD0, 0x90
+PIN_INPUT, PIN_PULLUP = 0x00, 0x0B
 
 
 def apply_theme(dark):
@@ -257,6 +272,23 @@ class ChannelRow:
         self.cb.setEnabled(on)
 
 
+class DigitalRow(ChannelRow):
+    def __init__(self, grid, row, pin):
+        super().__init__(grid, row, 0)
+        self.cb.setText(f"D{pin}")
+        self.cb.setStyleSheet(f"color: {DIGITAL_COLOR}; font-weight: bold;")
+
+
+def step_xy(t, v, t_end):
+    """Tapahtumat (t, arvo) -> porraskäyrä, joka jatkuu hetkeen t_end."""
+    if not len(t):
+        return np.empty(0), np.empty(0)
+    x = np.empty(2 * len(t))
+    x[0::2] = t
+    x[1::2] = np.append(t[1:], max(t_end, t[-1]))
+    return x, np.repeat(v, 2)
+
+
 class MainWindow(QtWidgets.QMainWindow):
     def __init__(self):
         super().__init__()
@@ -276,6 +308,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.buf = None
         self.names, self.chans = [], []
         self.plots, self.curves, self.vlines = [], [], []
+        self.dpins, self.dcurves, self.dbufs = [], [], {}
+        self._dig_state = {}
+        self._dig_pending = []  # (t, pin, arvo) digitaali-CSV:hen
+        self._dig_lock = threading.Lock()
+        self.dcsv_file = self.dcsv_writer = None
         self.fullscales = []
         self.csv_file = self.csv_writer = None
         self.csv_written = 0
@@ -319,7 +356,7 @@ class MainWindow(QtWidgets.QMainWindow):
                                               value=FIRMATA_INTERVAL_MS, singleStep=10, suffix=" ms")
         self.interval_sb.setToolTip(tr("interval_tip"))
         f.addRow(tr("interval"), self.interval_sb)
-        vref_lbl = QtWidgets.QLabel(tr("vref_lbl"))
+        vref_lbl = QtWidgets.QLabel(tr("vref_lbl", v=VREF))
         vref_lbl.setToolTip(tr("vref_tip2"))
         f.addRow("Vref", vref_lbl)
         self.r1_le = QtWidgets.QLineEdit(placeholderText="15k")
@@ -465,6 +502,18 @@ class MainWindow(QtWidgets.QMainWindow):
             if isinstance(enabled, list):  # vanha muoto [enabled, ratio]
                 enabled = enabled[0]
             r.cb.setChecked(bool(enabled))
+        row = n + 1
+        self.ch_grid.addWidget(QtWidgets.QLabel(f"<b>{tr('digital')}</b>"), row, 0)
+        self.pullup_cb = QtWidgets.QCheckBox(tr("pullup"))
+        self.pullup_cb.setToolTip(tr("pullup_tip"))
+        self.pullup_cb.setChecked(self.settings.value("pullup", "false") in (True, "true"))
+        self.pullup_cb.toggled.connect(self._send_pin_modes)
+        self.ch_grid.addWidget(self.pullup_cb, row, 1)
+        self.dig_rows = {}
+        for i, pin in enumerate(DIGITAL_PINS):
+            r = DigitalRow(self.ch_grid, row + 1 + i, pin)
+            r.cb.setChecked(bool(self._ch_cfg.get(f"D{pin}", True)))
+            self.dig_rows[pin] = r
 
     # ---------- asetukset ----------
     def _read_json(self, key, default):
@@ -501,9 +550,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.settings.setValue("language", LANG)
         self._disconnect()  # vapauta portti uudelle ikkunalle
         new = MainWindow()
-        if self.buf is not None:  # siirrä avattu data uuteen ikkunaan
-            new.buf, new.names = self.buf, self.names
-            new._build_plots(self.names, self.fullscales, self._color_idx)
+        if self.buf is not None or self.dbufs:  # siirrä avattu data uuteen ikkunaan
+            new.buf, new.names, new.dbufs = self.buf, self.names, self.dbufs
+            new._build_plots(self.names, self.fullscales, self._color_idx, self.dpins)
             new._refresh()
         new.show()
         QtWidgets.QApplication.instance().main_window = new
@@ -512,7 +561,10 @@ class MainWindow(QtWidgets.QMainWindow):
     def _save_settings(self):
         for ch, r in enumerate(self.ch_rows):
             self._ch_cfg[str(ch)] = r.cb.isChecked()
+        for pin, r in self.dig_rows.items():
+            self._ch_cfg[f"D{pin}"] = r.cb.isChecked()
         s = self.settings
+        s.setValue("pullup", "true" if self.pullup_cb.isChecked() else "false")
         s.setValue("channels", json.dumps(self._ch_cfg))
         s.setValue("board", self.board_cb.currentText())
         s.setValue("port", self.port_cb.currentData() or "")
@@ -535,8 +587,9 @@ class MainWindow(QtWidgets.QMainWindow):
     def _set_running(self, running):
         for w in self._settings_widgets:
             w.setEnabled(not running)
-        for r in self.ch_rows:
+        for r in [*self.ch_rows, *self.dig_rows.values()]:
             r.set_enabled(not running)
+        self.pullup_cb.setEnabled(not running)
         self.open_btn.setEnabled(not running)
         self.start_btn.setText(tr("stop") if running else tr("start"))
 
@@ -544,9 +597,10 @@ class MainWindow(QtWidgets.QMainWindow):
         QtWidgets.QMessageBox.warning(self, tr("error"), msg)
 
     # ---------- kuvaajat ----------
-    def _build_plots(self, names, fullscales, color_idx):
+    def _build_plots(self, names, fullscales, color_idx, dpins=()):
         self.glw.clear()
         self.plots, self.curves, self.vlines = [], [], []
+        self.dpins, self.dcurves = list(dpins), []
         self.fullscales = fullscales
         self._color_idx = color_idx
         for i, name in enumerate(names):
@@ -565,6 +619,25 @@ class MainWindow(QtWidgets.QMainWindow):
             self.plots.append(p)
             self.curves.append(curve)
             self.vlines.append(vline)
+        for j, pin in enumerate(self.dpins):  # digitaalikaistat analogisten alle
+            p = self.glw.addPlot(row=len(names) + j, col=0, axisItems={"bottom": pg.DateAxisItem()})
+            p.setMaximumHeight(60)
+            p.showGrid(x=True, y=False, alpha=0.25)
+            p.setLabel("left", f"D{pin}", color=DIGITAL_COLOR)
+            p.getAxis("left").setTicks([[(0, "0"), (1, "1")]])
+            p.setMouseEnabled(x=True, y=False)
+            p.setYRange(-0.15, 1.15, padding=0)
+            p.setDownsampling(auto=True, mode="peak")
+            p.setClipToView(True)
+            if self.plots:
+                p.setXLink(self.plots[0])
+            curve = p.plot(pen=pg.mkPen(DIGITAL_COLOR, width=1))
+            vline = pg.InfiniteLine(angle=90, movable=False, pen=pg.mkPen((200, 200, 200, 110)))
+            p.addItem(vline, ignoreBounds=True)
+            p.vb.sigRangeChangedManually.connect(lambda *_: self.follow_cb.setChecked(False))
+            self.plots.append(p)
+            self.dcurves.append(curve)
+            self.vlines.append(vline)
         for p in self.plots[:-1]:
             p.getAxis("bottom").setStyle(showValues=False)
         self._apply_y()
@@ -576,30 +649,47 @@ class MainWindow(QtWidgets.QMainWindow):
             else:
                 p.setYRange(0, fs, padding=0.02)
 
+    def _time_span(self):
+        """Datan alku ja loppu kaikista puskureista (analogi + digitaali)."""
+        ts = []
+        for b in ([self.buf] if self.buf else []) + list(self.dbufs.values()):
+            t, _ = b.view()
+            if len(t):
+                ts += [t[0], t[-1]]
+        return (min(ts), max(ts)) if ts else None
+
     def _show_all(self):
         self.follow_cb.setChecked(False)
-        if self.buf and self.plots:
-            t, _ = self.buf.view()
-            if len(t) > 1:
-                self.plots[0].setXRange(t[0], t[-1], padding=0.01)
+        span = self._time_span()
+        if span and self.plots and span[1] > span[0]:
+            self.plots[0].setXRange(*span, padding=0.01)
 
     def _mouse_moved(self, pos):
-        if not self.plots or not self.buf:
+        if not self.plots:
             return
         if not any(p.sceneBoundingRect().contains(pos) for p in self.plots):
             return
         x = self.plots[0].vb.mapSceneToView(pos).x()
         for vl in self.vlines:
             vl.setPos(x)
-        t, v = self.buf.view()
-        if not len(t):
+        when_t, parts = x, []
+        if self.buf and self.names:
+            t, v = self.buf.view()
+            if len(t):
+                i = int(np.clip(np.searchsorted(t, x), 0, len(t) - 1))
+                if i > 0 and abs(t[i - 1] - x) < abs(t[i] - x):
+                    i -= 1
+                when_t = t[i]
+                parts += [f"{n}={v[i, k]:7.3f} V" for k, n in enumerate(self.names)]
+        for pin in self.dpins:
+            t, v = self.dbufs[pin].view()
+            i = np.searchsorted(t, x, side="right") - 1
+            parts.append(f"D{pin}={int(v[i, 0]) if i >= 0 else '–'}")
+        try:
+            when = dt.datetime.fromtimestamp(when_t).strftime(tr("date_fmt"))[:-3]
+        except (OverflowError, OSError, ValueError):
             return
-        i = int(np.clip(np.searchsorted(t, x), 0, len(t) - 1))
-        if i > 0 and abs(t[i - 1] - x) < abs(t[i] - x):
-            i -= 1
-        when = dt.datetime.fromtimestamp(t[i]).strftime(tr("date_fmt"))[:-3]
-        vals = "   ".join(f"{n}={v[i, k]:7.3f} V" for k, n in enumerate(self.names))
-        self.readout.setText(f"{when}   {vals}")
+        self.readout.setText(f"{when}   " + "   ".join(parts))
 
     # ---------- mittaus ----------
     # ---------- yhteys ----------
@@ -661,7 +751,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self._last_rx = time.time()
         self._warned = False
         THREAD_ERRORS.clear()
+        self._dig_state = {}
+        board.add_cmd_handler(DIGITAL_MESSAGE, self._on_digital)  # omat reunat ja aikaleimat
         board.samplingOn(FIRMATA_INTERVAL_MS)
+        self._send_pin_modes()
+        for port in sorted({p // 8 for p in DIGITAL_PINS}):
+            board.sp.write(bytearray([REPORT_DIGITAL | port, 1]))
         for ch in range(n):
             pin = board.analog[ch]
             pin.register_callback(partial(self._on_sample, ch))
@@ -670,6 +765,36 @@ class MainWindow(QtWidgets.QMainWindow):
         self._set_conn(tr("connected", port=port), "#4caf50")
         self.conn_lbl.setToolTip("")
         self.start_btn.setEnabled(True)
+
+    def _send_pin_modes(self, *_):
+        """D2–D9 tuloiksi, ylösvedoilla tai ilman (firmware ohittaa muut pinnit)."""
+        if self.board is None:
+            return
+        mode = PIN_PULLUP if self.pullup_cb.isChecked() else PIN_INPUT
+        try:
+            for pin in DIGITAL_PINS:
+                self.board.sp.write(bytearray([SET_PIN_MODE, pin, mode]))
+        except Exception as e:
+            THREAD_ERRORS.append(f"SET_PIN_MODE: {e}")
+
+    def _on_digital(self, port_nr, lsb, msb):
+        """DIGITAL_MESSAGE pyfirmata2:n säikeestä: koko portin tila, tallennetaan vain muutokset."""
+        try:
+            mask = lsb | (msb << 7)
+            now = time.time()
+            for pin in DIGITAL_PINS:
+                if pin // 8 != port_nr:
+                    continue
+                value = (mask >> (pin % 8)) & 1
+                if self._dig_state.get(pin) == value:
+                    continue
+                self._dig_state[pin] = value
+                if self.recording and pin in self.dbufs:
+                    self.dbufs[pin].append(now, value)
+                    with self._dig_lock:
+                        self._dig_pending.append((now, pin, value))
+        except Exception:
+            THREAD_ERRORS.append(traceback.format_exc())
 
     @staticmethod
     def _close_board(board):
@@ -685,6 +810,7 @@ class MainWindow(QtWidgets.QMainWindow):
             board, self.board = self.board, None
             self._close_board(board)
         self._raw_all = np.zeros(0)
+        self._dig_state = {}
         if hasattr(self, "start_btn") and not self.recording:
             self.start_btn.setEnabled(False)
 
@@ -704,7 +830,8 @@ class MainWindow(QtWidgets.QMainWindow):
             return self._error(tr("r_invalid"))
         self._ratio_value = ratio
         sel = [ch for ch, r in enumerate(self.ch_rows) if r.cb.isChecked() and ch < len(self._raw_all)]
-        if not sel:
+        dsel = [pin for pin, r in self.dig_rows.items() if r.cb.isChecked()]
+        if not sel and not dsel:
             return self._error(tr("no_channels"))
         self._save_settings()
 
@@ -715,7 +842,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._keep_s = self.interval_sb.value() / 1000
         self._last_kept = 0.0
         self.buf = DataBuffer(len(sel))
-        self._build_plots(self.names, [vref * ratio] * len(sel), self.chans)
+        self.dbufs = {pin: DataBuffer(1, capacity=1000) for pin in dsel}
+        self._build_plots(self.names, [vref * ratio] * len(sel), self.chans, dsel)
         self.follow_cb.setChecked(True)
         self.setWindowTitle("Voltage Tracer for Arduino")
 
@@ -724,6 +852,13 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._open_csv(vref, sel)
             except OSError as e:
                 return self._error(tr("csv_failed", e=e))
+        t0 = time.time()
+        with self._dig_lock:
+            self._dig_pending = []
+            for pin in dsel:  # lähtötila kaistan alkuun
+                if self._dig_state.get(pin) is not None:
+                    self.dbufs[pin].append(t0, self._dig_state[pin])
+                    self._dig_pending.append((t0, pin, self._dig_state[pin]))
         self.recording = True
         self._set_running(True)
 
@@ -751,6 +886,9 @@ class MainWindow(QtWidgets.QMainWindow):
             self.csv_file.close()
             self.statusBar().showMessage(tr("saved", path=self.csv_file.name), 10000)
         self.csv_file = self.csv_writer = None
+        if self.dcsv_file:
+            self.dcsv_file.close()
+        self.dcsv_file = self.dcsv_writer = None
         self._set_running(False)
 
     # ---------- CSV ----------
@@ -765,9 +903,23 @@ class MainWindow(QtWidgets.QMainWindow):
         self.csv_writer = csv.writer(self.csv_file)
         self.csv_writer.writerow(["time_unix", "local_time", *[f"{n}_V" for n in self.names]])
         self.csv_written = 0
+        if self.dbufs:  # digitaalitapahtumat omaan tiedostoon: vain muutokset
+            self.dcsv_file = open(path.with_name(path.stem + "_digital.csv"), "w", newline="", encoding="utf-8")
+            self.dcsv_file.write(f"# pullup={str(self.pullup_cb.isChecked()).lower()} "
+                                 f"pins={','.join(f'D{p}' for p in self.dbufs)}\n")
+            self.dcsv_writer = csv.writer(self.dcsv_file)
+            self.dcsv_writer.writerow(["time_unix", "local_time", "pin", "value"])
         self.statusBar().showMessage(tr("saving", path=path), 10000)
 
     def _write_csv(self):
+        if self.dcsv_writer:
+            with self._dig_lock:
+                events, self._dig_pending = self._dig_pending, []
+            for ti, pin, value in events:
+                stamp = dt.datetime.fromtimestamp(ti).isoformat(sep=" ", timespec="milliseconds")
+                self.dcsv_writer.writerow([f"{ti:.3f}", stamp, f"D{pin}", value])
+            if events:
+                self.dcsv_file.flush()
         if not (self.csv_writer and self.buf):
             return
         t, v = self.buf.view()
@@ -783,6 +935,27 @@ class MainWindow(QtWidgets.QMainWindow):
         path, _ = QtWidgets.QFileDialog.getOpenFileName(
             self, tr("open_dlg"), self.dir_le.text(), "CSV (*.csv)")
         if not path:
+            return
+        if path.endswith("_digital.csv"):  # avattiin digitaalitiedosto: käytä sen paria
+            path = path[:-len("_digital.csv")] + ".csv"
+        dpath = Path(path).with_name(Path(path).stem + "_digital.csv")
+        try:
+            dbufs = {}
+            if dpath.exists():
+                d = np.loadtxt(dpath, delimiter=",", skiprows=2, usecols=(0, 3), ndmin=2,
+                               converters=None)
+                pins = np.loadtxt(dpath, delimiter=",", skiprows=2, usecols=2, dtype=str, ndmin=1)
+                for name in dict.fromkeys(pins):
+                    m = pins == name
+                    dbufs[int(name[1:])] = DataBuffer.from_arrays(d[m, 0], d[m, 1:2])
+        except Exception as e:
+            return self._error(tr("read_failed", e=e))
+        if not Path(path).exists():
+            self.buf, self.names, self.dbufs = None, [], dbufs
+            self._build_plots([], [], [], sorted(dbufs))
+            self._refresh()
+            self._show_all()
+            self.setWindowTitle(f"Voltage Tracer for Arduino – {dpath.name}")
             return
         try:
             skip, header = 0, None
@@ -800,7 +973,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.names = [header[i][:-2] for i in vcols]
         idx = [int(n[1:]) if n[1:].isdigit() else i for i, n in enumerate(self.names)]
         self.buf = DataBuffer.from_arrays(data[:, 0], data[:, 1:])
-        self._build_plots(self.names, [None] * len(self.names), idx)
+        self.dbufs = dbufs
+        self._build_plots(self.names, [None] * len(self.names), idx, sorted(dbufs))
         self._refresh()
         self._show_all()
         self.setWindowTitle(f"Voltage Tracer for Arduino – {Path(path).name}")
@@ -839,24 +1013,31 @@ class MainWindow(QtWidgets.QMainWindow):
             else:
                 r.value.setText(f"{raw * scale:.3f} V")
                 r.value.setStyleSheet("color: red;" if raw >= SATURATION else "")
+        for pin, r in self.dig_rows.items():
+            state = self._dig_state.get(pin)
+            r.value.setText("–" if state is None else str(state))
 
     def _refresh(self):
         if self.board is not None:
             self._check_alive()
         self._update_live_values()
-        if not self.buf or not self.curves:
+        if not self.plots:
             return
-        t, v = self.buf.view()
-        if not len(t):
-            return
-        for i, c in enumerate(self.curves):
-            c.setData(t, v[:, i])
+        if self.buf and self.curves:
+            t, v = self.buf.view()
+            for i, c in enumerate(self.curves):
+                c.setData(t, v[:, i])
+        span = self._time_span()
+        t_end = time.time() if self.recording else (span[1] if span else 0)
+        for pin, c in zip(self.dpins, self.dcurves):
+            dtimes, dvals = self.dbufs[pin].view()
+            c.setData(*step_xy(dtimes, dvals[:, 0], t_end))
         if not self.recording:
             return
         self._write_csv()
         if self.follow_cb.isChecked():
             w = self.window_cb.currentData()
-            self.plots[0].setXRange(t[-1] - w, t[-1], padding=0)
+            self.plots[0].setXRange(t_end - w, t_end, padding=0)
 
     def closeEvent(self, e):
         self._closing = True
