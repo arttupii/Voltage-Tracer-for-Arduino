@@ -70,9 +70,9 @@ STRINGS = {
                        "Does not include resistor tolerance or 3.3 V error."),
     "r_invalid": ("Vastusarvo ei kelpaa.", "Invalid resistor value."),
     "ratio_tip": ("Jännitteenjakajan muuntosuhde = (R1 + R2) / R2\n"
-                  "R1 = ylävastus, R2 = vastus maahan.\nEsim. 100k / 10k → 11",
+                  "R1 = ylävastus, R2 = vastus maahan.\nEsim. 15k / 1k → 16",
                   "Voltage divider ratio = (R1 + R2) / R2\n"
-                  "R1 = top resistor, R2 = resistor to ground.\ne.g. 100k / 10k → 11"),
+                  "R1 = top resistor, R2 = resistor to ground.\ne.g. 15k / 1k → 16"),
     "channels": ("Kanavat", "Channels"),
     "input": ("Tulo", "Input"),
     "now": ("Nyt", "Now"),
