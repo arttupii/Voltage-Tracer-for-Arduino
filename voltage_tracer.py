@@ -94,6 +94,7 @@ STRINGS = {
     "yauto": ("Y-akseli automaattisesti", "Auto-scale Y axis"),
     "all": ("Koko historia", "Full history"),
     "language": ("Kieli", "Language"),
+    "dark": ("Tumma teema", "Dark theme"),
     "error": ("Virhe", "Error"),
     "vref_nan": ("Vref ei ole luku.", "Vref is not a number."),
     "no_channels": ("Valitse vähintään yksi kanava.", "Select at least one channel."),
@@ -166,6 +167,31 @@ threading.excepthook = _thread_excepthook
 
 SATURATION = 0.998  # raaka-arvo (0..1), jonka yli ADC katsotaan saturoituneeksi
 FIRMATA_INTERVAL_MS = 20  # AnalogFirmata lähettää kiinteästi 20 ms välein
+
+
+def apply_theme(dark):
+    """Fusion-tyyli ja tumma tai vaalea paletti koko sovellukselle."""
+    app = QtWidgets.QApplication.instance()
+    app.setStyle("Fusion")
+    if not dark:
+        app.setPalette(app.style().standardPalette())
+        return
+    P, c = QtGui.QPalette, QtGui.QColor
+    pal = P()
+    for role, color in {
+        P.Window: c(37, 37, 38), P.WindowText: c(220, 220, 220),
+        P.Base: c(25, 25, 26), P.AlternateBase: c(45, 45, 48),
+        P.ToolTipBase: c(45, 45, 48), P.ToolTipText: c(220, 220, 220),
+        P.Text: c(220, 220, 220), P.Button: c(50, 50, 53), P.ButtonText: c(220, 220, 220),
+        P.BrightText: c(255, 80, 80), P.Highlight: c(42, 130, 218),
+        P.HighlightedText: c(255, 255, 255), P.Link: c(90, 160, 240),
+        P.PlaceholderText: c(120, 120, 120),
+    }.items():
+        pal.setColor(role, color)
+    for role in (P.WindowText, P.Text, P.ButtonText):
+        pal.setColor(P.Disabled, role, c(110, 110, 110))
+    pal.setColor(P.Disabled, P.Base, c(37, 37, 38))
+    app.setPalette(pal)
 
 
 def channel_color(idx):
@@ -348,6 +374,10 @@ class MainWindow(QtWidgets.QMainWindow):
         all_btn = QtWidgets.QPushButton(tr("all"))
         all_btn.clicked.connect(self._show_all)
         f.addRow(all_btn)
+        self.dark_cb = QtWidgets.QCheckBox(tr("dark"))
+        self.dark_cb.setChecked(self.settings.value("dark", "true") in (True, "true"))
+        self.dark_cb.toggled.connect(apply_theme)
+        f.addRow(self.dark_cb)
         self.lang_cb = QtWidgets.QComboBox()
         for code, name in LANGUAGES.items():
             self.lang_cb.addItem(name, code)
@@ -488,6 +518,7 @@ class MainWindow(QtWidgets.QMainWindow):
         s.setValue("save_csv", "true" if self.save_cb.isChecked() else "false")
         s.setValue("csv_dir", self.dir_le.text())
         s.setValue("window_idx", self.window_cb.currentIndex())
+        s.setValue("dark", "true" if self.dark_cb.isChecked() else "false")
         s.setValue("y_auto", "true" if self.yauto_cb.isChecked() else "false")
         s.setValue("geometry", self.saveGeometry())
         s.sync()
@@ -618,7 +649,7 @@ class MainWindow(QtWidgets.QMainWindow):
             pin.register_callback(partial(self._on_sample, ch))
             pin.enable_reporting()
         port = getattr(getattr(board, "sp", None), "port", "")
-        self._set_conn(tr("connected", port=port), "green")
+        self._set_conn(tr("connected", port=port), "#4caf50")
         self.conn_lbl.setToolTip("")
         self.start_btn.setEnabled(True)
 
@@ -827,6 +858,7 @@ def main():
     saved = QtCore.QSettings().value("language", "")
     LANG = saved if saved in LANGUAGES else (
         "fi" if QtCore.QLocale.system().name().startswith("fi") else "en")
+    apply_theme(QtCore.QSettings().value("dark", "true") in (True, "true"))
     app.main_window = MainWindow()
     app.main_window.show()
 

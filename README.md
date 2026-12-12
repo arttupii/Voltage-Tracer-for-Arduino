@@ -15,6 +15,7 @@ The Arduino runs the stock **AnalogFirmata** sketch; all logic is in a Python de
 - Cursor readout of all channels at the mouse position
 - Continuous CSV logging (flushed while running) and reopening of saved logs
 - ADC saturation indicator
+- Dark (default) or light theme
 - Finnish and English UI (defaults to the system language, switch under *View → Language*)
 - Warns if the serial read thread crashes or the board stops sending data
 - Settings (port, board, Vref, resistors, channels, language, CSV folder, view, window size) are remembered between sessions
