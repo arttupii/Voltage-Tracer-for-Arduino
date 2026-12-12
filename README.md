@@ -113,6 +113,13 @@ The app's default divider values match these parts. With ¼ W resistors the top 
 - `hardware/gerber/` – the same files unzipped
 - `hardware/assembly/` – BOM and pick-and-place
 
+## Case
+
+3D-printable two-part case (box and lid) for the UNO R4 Minima with the shield, outer size about
+78 × 63 × 35 mm, with openings for the board's connectors: [`case/Case.3mf`](case/Case.3mf).
+
+![Case](case/case.png)
+
 ## CSV format
 
 Voltages:
