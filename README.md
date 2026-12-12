@@ -8,7 +8,7 @@ The Arduino runs the stock **AnalogFirmata** sketch; all logic is in a Python de
 ## Features
 
 - Records all (or selected) analog inputs A0–A5 / A0–A7 / A0–A15
-- Selectable ADC reference voltage (Vref); divider ratio `(R1 + R2) / R2` is calculated from the resistor values (`100k`, `4k7`, `1M`…) and the resulting input range is shown
+- Selectable ADC reference voltage (Vref); divider ratio `(R1 + R2) / R2` is calculated from the resistor values (`100k`, `4k7`, `1M`…) and the resulting input range and resolution (one ADC step) are shown
 - Stacked per-channel plots on a shared, zoomable time axis (pyqtgraph, peak downsampling – fast with hours of data)
 - Follow mode with a 10 s … 7 day window, or full-history view
 - Cursor readout of all channels at the mouse position
@@ -38,7 +38,7 @@ Mouse wheel zooms time, drag pans, right-click opens the view menu.
 
 - **Vref is only used for scaling.** Firmata uses the board's default reference. On USB power the Uno's "5 V" is often 4.8–5.1 V – measure it and enter the real value.
   To use the internal 1.1 V or an external AREF, add `analogReference(...)` to the Firmata sketch's `setup()` – never feed a voltage into AREF before that.
-- Practical minimum sample interval is ~10 ms for six channels (Firmata at 57600 baud). Timestamps come from the host clock, so expect a few ms of USB jitter.
+- AnalogFirmata samples every 20 ms (hard-coded), so the minimum sample interval is 20 ms. A longer interval keeps only part of the samples. At 20 ms with 6 channels: ≈ 16 MB CSV / 6 MB RAM per hour. Timestamps come from the host clock, so expect a few ms of USB jitter.
 - Firmata reports 10-bit values regardless of the board's ADC resolution.
 
 Settings are stored with QSettings: Windows registry `HKCU\Software\arttupii\VoltageTracer`, macOS `~/Library/Preferences/com.arttupii.VoltageTracer.plist`, Linux `~/.config/arttupii/VoltageTracer.conf`.

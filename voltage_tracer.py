@@ -2,7 +2,7 @@
 """
 Voltage Tracer for Arduino – logs Arduino analog inputs and plots them on a timeline.
 
-Arduino:  Arduino IDE → File → Examples → Firmata → AnalogFirmata
+Arduino:  Arduino IDE → File → Examples → Firmata → AnalogFirmata (sends every 20 ms)
 Install:  pip install -r requirements.txt
 Run:      python voltage_tracer.py
 
@@ -46,9 +46,11 @@ STRINGS = {
     "port": ("Portti", "Port"),
     "auto": ("Automaattinen", "Automatic"),
     "board": ("Lauta", "Board"),
-    "interval": ("Näytteenväli", "Sample interval"),
-    "interval_tip": ("Firmatan näytteenväli. Käytännön minimi ~10 ms (57600 baud).",
-                     "Firmata sampling interval. Practical minimum ~10 ms (57600 baud)."),
+    "interval": ("Näyteväli", "Sample interval"),
+    "interval_tip": ("Tallennusväli, min 20 ms. AnalogFirmata lähettää näytteen aina 20 ms välein;\n"
+                     "pidemmällä välillä ohjelma tallentaa vain osan näytteistä.",
+                     "Recording interval, min 20 ms. AnalogFirmata always sends a sample every 20 ms;\n"
+                     "with a longer interval the app keeps only some of the samples."),
     "vref_tip": ("ADC:n referenssijännite. Tarkkuutta varten mittaa todellinen\n"
                  "5 V / AREF yleismittarilla ja kirjoita arvo tähän.",
                  "ADC reference voltage. For accuracy, measure the actual\n"
@@ -61,6 +63,11 @@ STRINGS = {
               "Resistor value in ohms, e.g. 100k, 4k7, 4.7k, 1M, 220.\n"
               "Leave R1 empty if there is no divider."),
     "range": ("Mittausalue", "Input range"),
+    "resolution": ("Tarkkuus", "Resolution"),
+    "resolution_tip": ("Yhden ADC-askeleen jännite: mittausalue / 1023 (Firmata, 10 bittiä).\n"
+                       "Ei sisällä vastusten toleranssia eikä Vrefin virhettä.",
+                       "Voltage of one ADC step: input range / 1023 (Firmata, 10 bits).\n"
+                       "Does not include resistor tolerance or Vref error."),
     "r_invalid": ("Vastusarvo ei kelpaa.", "Invalid resistor value."),
     "ratio_tip": ("Jännitteenjakajan muuntosuhde = (R1 + R2) / R2\n"
                   "R1 = ylävastus, R2 = vastus maahan.\nEsim. 100k / 10k → 11",
@@ -87,8 +94,8 @@ STRINGS = {
     "vref_nan": ("Vref ei ole luku.", "Vref is not a number."),
     "no_channels": ("Valitse vähintään yksi kanava.", "Select at least one channel."),
     "conn_failed": ("Yhteys epäonnistui ({port}):\n{e}\n\nOnko Arduinossa AnalogFirmata "
-                    "(tai StandardFirmata) ja onko portti vapaa (esim. Serial Monitor kiinni)?",
-                    "Connection failed ({port}):\n{e}\n\nIs AnalogFirmata (or StandardFirmata) "
+                    "ja onko portti vapaa (esim. Serial Monitor kiinni)?",
+                    "Connection failed ({port}):\n{e}\n\nIs AnalogFirmata "
                     "on the Arduino and is the port free (e.g. Serial Monitor closed)?"),
     "csv_failed": ("CSV-tiedostoa ei voitu luoda:\n{e}", "Could not create CSV file:\n{e}"),
     "read_failed": ("Tiedoston luku epäonnistui:\n{e}", "Could not read file:\n{e}"),
@@ -154,6 +161,7 @@ def _thread_excepthook(args):
 threading.excepthook = _thread_excepthook
 
 SATURATION = 0.998  # raaka-arvo (0..1), jonka yli ADC katsotaan saturoituneeksi
+FIRMATA_INTERVAL_MS = 20  # AnalogFirmata lähettää kiinteästi 20 ms välein
 
 
 def channel_color(idx):
@@ -246,7 +254,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.board_cb.addItems(list(BOARD_TYPES))
         self.board_cb.currentTextChanged.connect(self._build_channel_rows)
         f.addRow(tr("board"), self.board_cb)
-        self.interval_sb = QtWidgets.QSpinBox(minimum=1, maximum=60000, value=20, suffix=" ms")
+        self.interval_sb = QtWidgets.QSpinBox(minimum=FIRMATA_INTERVAL_MS, maximum=3_600_000,
+                                              value=FIRMATA_INTERVAL_MS, singleStep=10, suffix=" ms")
         self.interval_sb.setToolTip(tr("interval_tip"))
         f.addRow(tr("interval"), self.interval_sb)
         self.vref_cb = QtWidgets.QComboBox(editable=True)
@@ -264,6 +273,9 @@ class MainWindow(QtWidgets.QMainWindow):
         f.addRow(tr("ratio"), self.ratio_lbl)
         self.range_lbl = QtWidgets.QLabel()
         f.addRow(tr("range"), self.range_lbl)
+        self.res_lbl = QtWidgets.QLabel()
+        self.res_lbl.setToolTip(tr("resolution_tip"))
+        f.addRow(tr("resolution"), self.res_lbl)
         self.vref_cb.currentTextChanged.connect(self._update_ratio)
         lay.addWidget(g)
 
@@ -353,11 +365,14 @@ class MainWindow(QtWidgets.QMainWindow):
         except (ValueError, ZeroDivisionError):
             self.ratio_lbl.setText("–")
             self.range_lbl.setText("–")
+            self.res_lbl.setText("–")
             self.ratio_lbl.setStyleSheet("color: red;")
             return
         self.ratio_lbl.setStyleSheet("")
         self.ratio_lbl.setText(f"{ratio:.4g}")
         self.range_lbl.setText(f"0 – {vref * ratio:.4g} V")
+        step = vref * ratio / 1023
+        self.res_lbl.setText(f"{step * 1000:.3g} mV" if step < 1 else f"{step:.3g} V")
 
     def _fill_ports(self):
         self.port_cb.clear()
@@ -395,7 +410,7 @@ class MainWindow(QtWidgets.QMainWindow):
         i = self.port_cb.findData(s.value("port", ""))
         if i >= 0:
             self.port_cb.setCurrentIndex(i)
-        self.interval_sb.setValue(int(s.value("interval_ms", self.interval_sb.value())))
+        self.interval_sb.setValue(int(s.value("interval_ms", FIRMATA_INTERVAL_MS)))
         self.vref_cb.setCurrentText(str(s.value("vref", self.vref_cb.currentText())))
         self.r1_le.setText(str(s.value("r1", "")))
         self.r2_le.setText(str(s.value("r2", "")))
@@ -553,6 +568,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self._raw = np.zeros(len(sel))
         self._latest = np.full(len(sel), np.nan, dtype=np.float32)
         self._last_k = len(sel) - 1
+        self._keep_s = self.interval_sb.value() / 1000
+        self._last_kept = 0.0
         self._warned = False
         self._started_at = time.time()
         THREAD_ERRORS.clear()
@@ -568,7 +585,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 return self._error(tr("csv_failed", e=e))
 
         self.board = board
-        board.samplingOn(self.interval_sb.value())
+        board.samplingOn(FIRMATA_INTERVAL_MS)
         for k, ch in enumerate(self.chans):
             pin = board.analog[ch]
             pin.register_callback(partial(self._on_sample, k))
@@ -584,7 +601,11 @@ class MainWindow(QtWidgets.QMainWindow):
             self._latest[k] = value * self.scale[k]
             # Firmata raportoi pinnit nousevassa järjestyksessä: viimeinen pinni sulkee kehyksen
             if k == self._last_k:
-                self.buf.append(time.time(), self._latest)
+                now = time.time()
+                # harvennus: puolen Firmata-välin toleranssi ajoituksen jitterille
+                if now - self._last_kept >= self._keep_s - FIRMATA_INTERVAL_MS / 2000:
+                    self._last_kept = now
+                    self.buf.append(now, self._latest)
         except Exception:
             THREAD_ERRORS.append(traceback.format_exc())
 
@@ -661,7 +682,7 @@ class MainWindow(QtWidgets.QMainWindow):
         dead = thread is not None and not thread.is_alive()
         last = t[-1] if len(t) else self._started_at
         silent = time.time() - last
-        limit = max(3.0, 10 * self.interval_sb.value() / 1000)
+        limit = max(3.0, 3 * self.interval_sb.value() / 1000)
         if dead or THREAD_ERRORS:
             self.statusBar().setStyleSheet("color: red;")
             self.statusBar().showMessage(tr("thread_dead"))
