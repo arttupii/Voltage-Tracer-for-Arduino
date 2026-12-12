@@ -460,6 +460,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.buf = None
         self.names, self.chans = [], []
         self.plots, self.curves, self.vlines = [], [], []
+        self._lane_rows, self._xref = [], None
         self.dpins, self.dcurves, self.dbufs = [], [], {}
         self._dig_state = {}
         self._dig_pending = []  # (t, pin, arvo) digitaali-CSV:hen
@@ -623,7 +624,10 @@ class MainWindow(QtWidgets.QMainWindow):
         """Näytenopeus ja datamäärä tunnissa valitulla välillä ja kanavamäärällä."""
         if not hasattr(self, "interval_info") or not hasattr(self, "ch_rows"):
             return
-        n = sum(r.cb.isChecked() for r in self.ch_rows)
+        if getattr(self, "recording", False):  # kesken tallennuksen: tallennettavat kanavat
+            n = len(self.chans)
+        else:
+            n = sum(r.cb.isChecked() for r in self.ch_rows)
         rate = min(1000 / self.interval_sb.value(), FRAME_RATE)
         frames_h = rate * 3600
         csv_b = frames_h * (45 + 8 * n)  # aikaleimat µs-tarkkuudella + "x.xxxx," / kanava
@@ -711,6 +715,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 enabled = enabled[0]
             r.cb.setChecked(bool(enabled))
             r.cb.toggled.connect(self._update_interval_info)
+            r.cb.toggled.connect(self._apply_visibility)
         self._update_interval_info()
         row = n + 1
         self.ch_grid.addWidget(QtWidgets.QLabel(f"<b>{tr('digital')}</b>"), row, 0)
@@ -723,6 +728,7 @@ class MainWindow(QtWidgets.QMainWindow):
         for i, pin in enumerate(DIGITAL_PINS):
             r = DigitalRow(self.ch_grid, row + 1 + i, pin)
             r.cb.setChecked(bool(self._ch_cfg.get(f"D{pin}", True)))
+            r.cb.toggled.connect(self._apply_visibility)
             self.dig_rows[pin] = r
 
     # ---------- asetukset ----------
@@ -793,8 +799,10 @@ class MainWindow(QtWidgets.QMainWindow):
     def _set_running(self, running):
         for w in self._settings_widgets:
             w.setEnabled(not running)
+        recorded = {id(r) for r in self._lane_rows if r is not None} if running else set()
         for r in [*self.ch_rows, *self.dig_rows.values()]:
-            r.set_enabled(not running)
+            # tallennuksen aikana valinta vain näyttää/piilottaa tallennettavan kaistan
+            r.set_enabled(not running or id(r) in recorded)
         self.pullup_cb.setEnabled(not running)
         self.open_btn.setEnabled(not running)
         self.start_btn.setText(tr("stop") if running else tr("start"))
@@ -807,6 +815,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.glw.clear()
         self.plots, self.curves, self.vlines = [], [], []
         self.dpins, self.dcurves = list(dpins), []
+        # kaistaa vastaava valintarivi (näytä/piilota)
+        self._lane_rows = [self.ch_rows[int(n[1:])] if n[1:].isdigit() and int(n[1:]) < len(self.ch_rows)
+                           else None for n in names] + [self.dig_rows.get(pin) for pin in self.dpins]
         self.fullscales = fullscales
         self._color_idx = color_idx
         for i, name in enumerate(names):
@@ -817,8 +828,6 @@ class MainWindow(QtWidgets.QMainWindow):
             p.setMouseEnabled(x=True, y=False)
             p.setDownsampling(auto=True, mode="peak")
             p.setClipToView(True)
-            if i:
-                p.setXLink(self.plots[0])
             curve = p.plot(pen=pg.mkPen(channel_color(color_idx[i]), width=1), connect="finite")
             vline = pg.InfiniteLine(angle=90, movable=False, pen=pg.mkPen((200, 200, 200, 110)))
             p.addItem(vline, ignoreBounds=True)
@@ -837,8 +846,6 @@ class MainWindow(QtWidgets.QMainWindow):
             p.setYRange(-0.15, 1.15, padding=0)
             p.setDownsampling(auto=True, mode="peak")
             p.setClipToView(True)
-            if self.plots:
-                p.setXLink(self.plots[0])
             curve = p.plot(pen=pg.mkPen(DIGITAL_COLOR, width=1))
             vline = pg.InfiniteLine(angle=90, movable=False, pen=pg.mkPen((200, 200, 200, 110)))
             p.addItem(vline, ignoreBounds=True)
@@ -846,9 +853,28 @@ class MainWindow(QtWidgets.QMainWindow):
             self.plots.append(p)
             self.dcurves.append(curve)
             self.vlines.append(vline)
-        for p in self.plots[:-1]:
-            p.getAxis("bottom").setStyle(showValues=False)
+        self._xref = self.plots[0] if self.plots else None
+        self._apply_visibility()
         self._apply_y()
+
+    def _apply_visibility(self, *_):
+        """Piilottaa kaistat, joiden valinta on pois. Ei vaikuta tallennukseen."""
+        if not self.plots:
+            return
+        vis = [r is None or r.cb.isChecked() for r in self._lane_rows]
+        shown = [p for p, v in zip(self.plots, vis) if v]
+        ref = shown[0] if shown else self.plots[0]
+        x_range = self._xref.vb.viewRange()[0] if self._xref is not None else None
+        for p, v in zip(self.plots, vis):
+            p.setXLink(None)
+            p.setVisible(v)
+            p.getAxis("bottom").setStyle(showValues=bool(shown) and p is shown[-1])
+        for p in shown:  # x-linkitys näkyvään kaistaan: piilotetun geometria ei kelpaa
+            if p is not ref:
+                p.setXLink(ref)
+        self._xref = ref
+        if x_range is not None:
+            ref.setXRange(*x_range, padding=0)
 
     def _apply_y(self, *_):
         for p, fs in zip(self.plots, self.fullscales):
@@ -870,14 +896,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.follow_cb.setChecked(False)
         span = self._time_span()
         if span and self.plots and span[1] > span[0]:
-            self.plots[0].setXRange(*span, padding=0.01)
+            self._xref.setXRange(*span, padding=0.01)
 
     def _mouse_moved(self, pos):
         if not self.plots:
             return
-        if not any(p.sceneBoundingRect().contains(pos) for p in self.plots):
+        if not any(p.isVisible() and p.sceneBoundingRect().contains(pos) for p in self.plots):
             return
-        x = self.plots[0].vb.mapSceneToView(pos).x()
+        x = self._xref.vb.mapSceneToView(pos).x()
         for vl in self.vlines:
             vl.setPos(x)
         when_t, parts = x, []
@@ -888,8 +914,11 @@ class MainWindow(QtWidgets.QMainWindow):
                 if i > 0 and abs(t[i - 1] - x) < abs(t[i] - x):
                     i -= 1
                 when_t = t[i]
-                parts += [f"{n}={v[i, k]:7.3f} V" for k, n in enumerate(self.names)]
-        for pin in self.dpins:
+                parts += [f"{n}={v[i, k]:7.3f} V" for k, n in enumerate(self.names)
+                          if self.plots[k].isVisible()]
+        for j, pin in enumerate(self.dpins):
+            if not self.plots[len(self.names) + j].isVisible():
+                continue
             t, v = self.dbufs[pin].view()
             i = np.searchsorted(t, x, side="right") - 1
             parts.append(f"D{pin}={int(v[i, 0]) if i >= 0 else '–'}")
@@ -1217,7 +1246,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._write_csv()
         if self.follow_cb.isChecked():
             w = self.window_cb.currentData()
-            self.plots[0].setXRange(t_end - w, t_end, padding=0)
+            self._xref.setXRange(t_end - w, t_end, padding=0)
 
     def closeEvent(self, e):
         self._closing = True
