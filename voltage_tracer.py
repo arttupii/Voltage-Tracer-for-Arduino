@@ -427,6 +427,7 @@ class ChannelRow:
         grid.addWidget(self.cb, row, 1, QtCore.Qt.AlignHCenter)
         grid.addWidget(self.show, row, 2, QtCore.Qt.AlignHCenter)
         grid.addWidget(self.value, row, 3)
+        self.cb.toggled.connect(self.show.setEnabled)  # ei tallenneta -> ei kaistaa näytettäväksi
 
     def set_enabled(self, on):
         self.cb.setEnabled(on)
@@ -718,6 +719,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 enabled = enabled[0]
             r.cb.setChecked(bool(enabled))
             r.show.setChecked(bool(self._ch_cfg.get(f"show{ch}", True)))
+            r.show.setEnabled(r.cb.isChecked())
             r.cb.toggled.connect(self._update_interval_info)
             r.show.toggled.connect(self._apply_visibility)
         self._update_interval_info()
@@ -733,6 +735,7 @@ class MainWindow(QtWidgets.QMainWindow):
             r = ChannelRow(self.ch_grid, row + 1 + i, f"D{pin}", DIGITAL_COLOR)
             r.cb.setChecked(bool(self._ch_cfg.get(f"D{pin}", True)))
             r.show.setChecked(bool(self._ch_cfg.get(f"showD{pin}", True)))
+            r.show.setEnabled(r.cb.isChecked())
             r.show.toggled.connect(self._apply_visibility)
             self.dig_rows[pin] = r
 
