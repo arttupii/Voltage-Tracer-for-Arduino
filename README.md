@@ -21,7 +21,7 @@ The earlier UNO R3 version is kept in the branch [`uno-r3`](../../tree/uno-r3) b
 - Plot screenshot to PNG (output folder) and clipboard – button under *View* or Ctrl+Shift+S
 - Side panel sections can be collapsed from their titles; the state is remembered
 - Dark (default) or light theme
-- Finnish and English UI (defaults to the system language, switch under *View → Language*)
+- Finnish, Savo dialect and English UI (defaults to the system language, switch under *View → Language*)
 - Warns if the serial read thread crashes or the board stops sending data
 - Settings (port, resistors, channels, language, CSV folder, view, window size) are remembered between sessions
 

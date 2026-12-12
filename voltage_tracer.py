@@ -32,7 +32,7 @@ from PySide6 import QtCore, QtGui, QtWidgets
 WINDOWS = [("1 s", 1), ("10 s", 10), ("1 min", 60), ("10 min", 600), ("1 h", 3600),
            ("6 h", 6 * 3600), ("24 h", 24 * 3600), ("7 d", 7 * 24 * 3600)]
 
-LANGUAGES = {"fi": "Suomi", "en": "English"}
+LANGUAGES = {"fi": "Suomi", "savo": "Savo", "en": "English"}
 LANG = "fi"
 
 STRINGS = {
@@ -167,8 +167,87 @@ def divider_ratio(r1, r2):
     return (r1 + r2) / r2
 
 
+# Savon murre: puuttuvat avaimet tulevat yleiskielestä
+SAVO = {
+    "conn": "Yhteys, jos sattuu olemaan",
+    "refresh_tip": "Kahtoo portit uuvestaan ja yrittää yhistää. Mittään ee luvata.",
+    "connecting": "Yhistellään {port}… kahvit kerkiää keittyä",
+    "connected": "Yhistetty: {port} – no niin, siinähän se",
+    "not_connected": "Ee yhteyttä – ⟳ yrittää uuvestaan, ku ee se eka kerralla kuitenkaan",
+    "auto": "Ihtestään",
+    "sim": "Simulaatio (Arduino on lomalla)",
+    "sim_connected": "Simuloetua dataa – ihan yhtä hyvvee ku oekee, melekeen",
+    "interval": "Näytteiven väli",
+    "interval_tip": "Tallennusväli. Arduino lähettää paketteja niin äkkiä ku yhteys antaa myöten;\n"
+                    "ohjelma ottaa niistä talteen yhen tämän välein, loput männöö menojaan.\n"
+                    "Arduino lähettää kehyksiä korkeentaan 10 000/s, eikä se siitä hikkoile.",
+    "ratio": "Muuntosuhe",
+    "r1": "R1 (ylähän)",
+    "r2": "R2 (maahan)",
+    "r_tip": "Vastuksen arvo ohmeina, vaekka 100k, 4k7, 4.7k, 1M, 220.\n"
+             "Jätä R1 tyhjäks, jos jakajoo ee oo. Kyllä se siitä tietää.",
+    "range": "Mittausalue",
+    "resolution": "Tarkkuus, suunnilleen",
+    "resolution_tip": "Yhen ADC-askeleen jännite: mittausalue / 16383 (14 bittiä).\n"
+                      "Vastusten toleranssit ja Vrefin heitot on sitten kuulijan vastuulla.",
+    "r_invalid": "Tuo vastusarvo ee kelepoo. Ee kelepoo ees savolaeselle.",
+    "ratio_tip": "Jännitteenjakajan muuntosuhe = (R1 + R2) / R2\nR1 = ylävastus, R2 = vastus maahan.\n"
+                 "Vaekka 15k / 1k → 16, tai jotaen sinne päen",
+    "channels": "Kanavat",
+    "input": "Tulo",
+    "now": "Justiinsa",
+    "recording": "Talteenotto",
+    "save_csv": "Pistä CSV-tiedostoon, ettei unohu",
+    "folder": "Kansio",
+    "folder_dlg": "Mihinkä nämä nyt pannaan",
+    "start": "▶ No alotetaanpa",
+    "stop": "■ Seis, nyt riittää",
+    "open_csv": "Avvoo vanha CSV…",
+    "open_dlg": "Mitäs vanhoja kahottaan",
+    "view": "Näkymä",
+    "follow": "Kahto uusinta",
+    "window": "Ikkuna",
+    "yauto": "Y-akseli ihtestään",
+    "all": "Koko historija (pitkä tarina)",
+    "screenshot": "Kuva kuvaajista naapurille näytettäväks",
+    "screenshot_tip": "Pistää kuvaajat PNG-kuvana tallennuskansioon ja leikepöyvälle (Ctrl+Shift+S).\n"
+                      "Sitten voe näyttee kaekille, mitä tuli mitattua.",
+    "screenshot_file": "kahtokee_tätä",
+    "screenshot_saved": "Kuva tallessa ja leikepöyvällä: {path} – mee ja näytä",
+    "language": "Kieli (tai murre)",
+    "digital": "Ykköset ja nollat",
+    "pullup": "Ylösvetovastukset",
+    "pullup_tip": "Kytkee mikrokontrollerin omat ylösvetovastukset tuloihin D2–D9.\n"
+                  "Muuten kytkemättömät tulot hyppii ku pässi narussa.",
+    "vref_lbl": "{v:.2f} V (AREF, ulukoenen)",
+    "vref_tip2": "Shieldillä AREF saa 3,3 V:n 1 kΩ:n vastuksen (R1) kautta, ja UNO R4 Miniman\n"
+                 "oma 5,1 kΩ vettää AREFia 5 V:hen: (3,3/1k + 5/5,1k) / (1/1k + 1/5,1k) ≈ 3,58 V.\n"
+                 "Ne siinä kahestaan vääntää, ja välistä tulloo tuo.\n"
+                 "VoltageTracer-firmware käyttää aena ulukoista AREF-referenssiä.",
+    "wrong_fw": "VoltageTracer-firmwarea ee löytyny ({port}). Siellä on jottae muuta. Lattaa "
+                "firmware/VoltageTracer Arduino IDE:llä (README), niin päästään asiaan.",
+    "unknown_fw": "outo firmware, mistä lie tullu",
+    "dark": "Tumma teema (yövuoroon)",
+    "error": "Ny meni pieleen",
+    "no_channels": "Valihtekee eres yks kanava. Ee tyhjästä voe mitata, ee savossakaan.",
+    "conn_failed": "Yhteys ee toeminu ({port}):\n{e}\n\nOnko Arduino kiinni ja onko portti vappaana "
+                   "(Serial Monitor kiinni)? Vai onko se taas kaapelin vika?",
+    "csv_failed": "CSV-tiedostoo ee saatu tehtyä:\n{e}\nEe se minun vika oo.",
+    "read_failed": "Tiedostoo ee saatu luettua:\n{e}\nOnko se ees CSV?",
+    "saved": "Tallessa: {path}",
+    "saving": "Tallennetaan: {path}",
+    "thread_dead": "Lukusäie heitti henkensä – data ee päevity. Pysäytä ja aloota uuvestaan.",
+    "thread_silent": "Lukusäie lähti sanomatta mittään. Ihan ku Pekka viime juhannuksena.",
+    "read_error": "Lukuvirhe",
+    "no_data": "Arduinolta ee oo kuulunu mittään {s:.0f} s. Nukkuuko se?",
+}
+
+
 def tr(key, **kw):
-    text = STRINGS[key][0 if LANG == "fi" else 1]
+    if LANG == "savo" and key in SAVO:
+        text = SAVO[key]
+    else:
+        text = STRINGS[key][1 if LANG == "en" else 0]
     return text.format(**kw) if kw else text
 
 
@@ -669,7 +748,9 @@ class MainWindow(QtWidgets.QMainWindow):
 
         scroll = QtWidgets.QScrollArea(widgetResizable=True)
         scroll.setWidget(side)
-        scroll.setMinimumWidth(320)
+        scroll.setHorizontalScrollBarPolicy(QtCore.Qt.ScrollBarAlwaysOff)
+        scroll.setMinimumWidth(max(320, side.minimumSizeHint().width()
+                                   + scroll.verticalScrollBar().sizeHint().width() + 4))
 
         self.glw = pg.GraphicsLayoutWidget()
         self.glw.scene().sigMouseMoved.connect(self._mouse_moved)
