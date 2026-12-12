@@ -603,6 +603,9 @@ class MainWindow(QtWidgets.QMainWindow):
         split.addWidget(scroll)
         split.addWidget(self.glw)
         split.setStretchFactor(1, 1)
+        split.setCollapsible(0, False)  # sivupaneeli ei voi kutistua pois näkyvistä (pysyy minimileveydessään)
+        split.setCollapsible(1, False)
+        self.glw.setMinimumWidth(200)
         self.setCentralWidget(split)
 
         self.readout = QtWidgets.QLabel()
