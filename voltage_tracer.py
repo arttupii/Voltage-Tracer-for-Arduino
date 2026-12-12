@@ -115,6 +115,7 @@ ADC_MAX = 16383                    # 14 bittiä
 ANALOG_COUNT = 6                   # A0–A5
 DIGITAL_PINS = list(range(2, 10))  # D2–D9 = paketin digitaalitavun bitit 0..7
 DIGITAL_COLOR = "#4fc3f7"
+LEFT_AXIS_WIDTH = 72               # px, y-akselin leveys kaikissa kaistoissa
 
 # Firmwaren protokolla (firmware/VoltageTracer/VoltageTracer.ino), USB-sarjaportti
 FIRMWARE_ID = b"VoltageTracer 2 R4 14"
@@ -812,6 +813,7 @@ class MainWindow(QtWidgets.QMainWindow):
             p = self.glw.addPlot(row=i, col=0, axisItems={"bottom": pg.DateAxisItem()})
             p.showGrid(x=True, y=True, alpha=0.25)
             p.setLabel("left", name, units="V", color=channel_color(color_idx[i]).name())
+            p.getAxis("left").setWidth(LEFT_AXIS_WIDTH)  # sama leveys kaikille: x-akselit kohdakkain
             p.setMouseEnabled(x=True, y=False)
             p.setDownsampling(auto=True, mode="peak")
             p.setClipToView(True)
@@ -829,6 +831,7 @@ class MainWindow(QtWidgets.QMainWindow):
             p.setMaximumHeight(60)
             p.showGrid(x=True, y=False, alpha=0.25)
             p.setLabel("left", f"D{pin}", color=DIGITAL_COLOR)
+            p.getAxis("left").setWidth(LEFT_AXIS_WIDTH)
             p.getAxis("left").setTicks([[(0, "0"), (1, "1")]])
             p.setMouseEnabled(x=True, y=False)
             p.setYRange(-0.15, 1.15, padding=0)
