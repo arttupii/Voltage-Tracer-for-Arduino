@@ -853,8 +853,8 @@ class MainWindow(QtWidgets.QMainWindow):
             w = self.ch_grid.takeAt(0).widget()
             if w:
                 w.deleteLater()
-        for col, h in enumerate((tr("input"), tr("now"))):
-            self.ch_grid.addWidget(QtWidgets.QLabel(f"<b>{h}</b>"), 0, col)
+        self.ch_grid.addWidget(QtWidgets.QLabel(f"<b>{tr('input')}</b>"), 0, 0)
+        self.ch_grid.addWidget(QtWidgets.QLabel(f"<b>{tr('now')}</b>"), 0, 1, QtCore.Qt.AlignRight)
         n = ANALOG_COUNT
         self.ch_rows = [ChannelRow(self.ch_grid, ch + 1, ch) for ch in range(n)]
         for ch, r in enumerate(self.ch_rows):
