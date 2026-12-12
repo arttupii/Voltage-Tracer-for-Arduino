@@ -32,107 +32,35 @@ from PySide6 import QtCore, QtGui, QtWidgets
 WINDOWS = [("1 s", 1), ("10 s", 10), ("1 min", 60), ("10 min", 600), ("1 h", 3600),
            ("6 h", 6 * 3600), ("24 h", 24 * 3600), ("7 d", 7 * 24 * 3600)]
 
-LANGUAGES = {"fi": "Suomi", "savo": "Savo", "en": "English"}
-LANG = "fi"
+# Kielet: lang/<koodi>.json = {"name": ..., "order": ..., "strings": {avain: teksti}}.
+# Uusi kieli = uusi json-tiedosto; puuttuvat avaimet tulevat suomesta (fi.json).
+LANG_DIR = Path(__file__).resolve().parent / "lang"
+BASE_LANG = "fi"
 
-STRINGS = {
-    "conn": ("Yhteys", "Connection"),
-    "refresh_tip": ("Päivitä porttilista ja yhdistä uudelleen", "Refresh port list and reconnect"),
-    "connecting": ("Yhdistetään {port}…", "Connecting {port}…"),
-    "connected": ("Yhdistetty: {port}", "Connected: {port}"),
-    "not_connected": ("Ei yhteyttä – ⟳ yrittää uudelleen", "Not connected – ⟳ retries"),
-    "port": ("Portti", "Port"),
-    "auto": ("Automaattinen", "Automatic"),
-    "sim": ("Simulaatio (ei Arduinoa)", "Simulation (no Arduino)"),
-    "sim_connected": ("Simuloitu data", "Simulated data"),
-    "interval": ("Näyteväli", "Sample interval"),
-    "interval_tip": ("Tallennusväli. Arduino lähettää paketteja niin nopeasti kuin yhteys sallii;\n"
-                     "ohjelma tallentaa niistä yhden tämän välein. Pienin väli riippuu nopeudesta.\n"
-                     "Arduino lähettää kehyksiä enintään 10 000/s.",
-                     "Recording interval. The Arduino sends packets as fast as the link allows;\n"
-                     "the app keeps one of them per interval. The minimum depends on the speed.\n"
-                     "The Arduino sends up to 10 000 frames/s."),
-    "ratio": ("Muuntosuhde", "Divider ratio"),
-    "interval_info": ("{rate} näytettä/s · CSV ≈ {csv} · RAM ≈ {ram} / h",
-                      "{rate} samples/s · CSV ≈ {csv} · RAM ≈ {ram} / h"),
-    "r1": ("R1 (ylä)", "R1 (top)"),
-    "r2": ("R2 (maahan)", "R2 (to GND)"),
-    "r_tip": ("Vastuksen arvo ohmeina, esim. 100k, 4k7, 4.7k, 1M, 220.\n"
-              "Jätä R1 tyhjäksi, jos jakajaa ei ole.",
-              "Resistor value in ohms, e.g. 100k, 4k7, 4.7k, 1M, 220.\n"
-              "Leave R1 empty if there is no divider."),
-    "range": ("Mittausalue", "Input range"),
-    "resolution": ("Tarkkuus", "Resolution"),
-    "resolution_tip": ("Yhden ADC-askeleen jännite: mittausalue / 16383 (14 bittiä).\n"
-                       "Ei sisällä vastusten toleranssia eikä Vrefin virhettä.",
-                       "Voltage of one ADC step: input range / 16383 (14 bits).\n"
-                       "Does not include resistor tolerance or Vref error."),
-    "r_invalid": ("Vastusarvo ei kelpaa.", "Invalid resistor value."),
-    "ratio_tip": ("Jännitteenjakajan muuntosuhde = (R1 + R2) / R2\n"
-                  "R1 = ylävastus, R2 = vastus maahan.\nEsim. 15k / 1k → 16",
-                  "Voltage divider ratio = (R1 + R2) / R2\n"
-                  "R1 = top resistor, R2 = resistor to ground.\ne.g. 15k / 1k → 16"),
-    "channels": ("Kanavat", "Channels"),
-    "input": ("Tulo", "Input"),
-    "now": ("Nyt", "Now"),
-    "recording": ("Tallennus", "Recording"),
-    "save_csv": ("Tallenna CSV-tiedostoon", "Save to CSV file"),
-    "folder": ("Kansio", "Folder"),
-    "folder_dlg": ("Tallennuskansio", "Output folder"),
-    "start": ("▶ Aloita", "▶ Start"),
-    "stop": ("■ Pysäytä", "■ Stop"),
-    "open_csv": ("Avaa tallennettu CSV…", "Open saved CSV…"),
-    "open_dlg": ("Avaa mittaus", "Open recording"),
-    "view": ("Näkymä", "View"),
-    "follow": ("Seuraa uusinta", "Follow latest"),
-    "window": ("Ikkuna", "Window"),
-    "yauto": ("Y-akseli automaattisesti", "Auto-scale Y axis"),
-    "all": ("Koko historia", "Full history"),
-    "screenshot": ("Kuvakaappaus kuvaajista", "Screenshot of the plots"),
-    "screenshot_tip": ("Tallentaa kuvaajat PNG-kuvana tallennuskansioon ja kopioi kuvan leikepöydälle (Ctrl+Shift+S).",
-                       "Saves the plots as a PNG to the output folder and copies the image to the clipboard (Ctrl+Shift+S)."),
-    "screenshot_file": ("kuvaaja", "plot"),
-    "screenshot_saved": ("Kuva tallennettu ja kopioitu leikepöydälle: {path}",
-                         "Image saved and copied to the clipboard: {path}"),
-    "language": ("Kieli", "Language"),
-    "digital": ("Digitaali", "Digital"),
-    "pullup": ("Ylösvetovastukset", "Pull-ups"),
-    "pullup_tip": ("Kytkee mikrokontrollerin sisäiset ylösvetovastukset tuloihin D2–D9.\n"
-                   "Pitää kytkemättömät tulot ykkösenä eikä kohinana.",
-                   "Enables the microcontroller's internal pull-ups on D2–D9.\n"
-                   "Keeps unconnected inputs at 1 instead of floating."),
-    "vref_lbl": ("{v:.2f} V (AREF, ulkoinen)", "{v:.2f} V (AREF, external)"),
-    "vref_tip2": ("Shieldillä AREF saa 3,3 V:n 1 kΩ:n vastuksen (R1) kautta, ja UNO R4 Miniman\n"
-                  "oma 5,1 kΩ vetää AREFia 5 V:iin: (3,3/1k + 5/5,1k) / (1/1k + 1/5,1k) ≈ 3,58 V.\n"
-                  "VoltageTracer-firmware käyttää aina ulkoista AREF-referenssiä.",
-                  "On the shield AREF gets 3.3 V through a 1 kΩ resistor (R1), and the UNO R4 Minima's\n"
-                  "own 5.1 kΩ pulls AREF to 5 V: (3.3/1k + 5/5.1k) / (1/1k + 1/5.1k) ≈ 3.58 V.\n"
-                  "The VoltageTracer firmware always uses the external AREF."),
-    "wrong_fw": ("VoltageTracer-firmwarea ei löytynyt ({port}). Lataa firmware/VoltageTracer "
-                 "Arduino IDE:llä (README).",
-                 "VoltageTracer firmware not found ({port}). Upload firmware/VoltageTracer "
-                 "with the Arduino IDE (README)."),
-    "unknown_fw": ("tuntematon firmware", "unknown firmware"),
-    "dark": ("Tumma teema", "Dark theme"),
-    "error": ("Virhe", "Error"),
-    "no_channels": ("Valitse vähintään yksi kanava.", "Select at least one channel."),
-    "conn_failed": ("Yhteys epäonnistui ({port}):\n{e}\n\nOnko Arduino kytketty "
-                    "ja onko portti vapaa (esim. Serial Monitor kiinni)?",
-                    "Connection failed ({port}):\n{e}\n\nIs the Arduino connected "
-                    "and is the port free (e.g. Serial Monitor closed)?"),
-    "csv_failed": ("CSV-tiedostoa ei voitu luoda:\n{e}", "Could not create CSV file:\n{e}"),
-    "read_failed": ("Tiedoston luku epäonnistui:\n{e}", "Could not read file:\n{e}"),
-    "saved": ("Tallennettu: {path}", "Saved: {path}"),
-    "saving": ("Tallennetaan: {path}", "Recording to: {path}"),
-    "thread_dead": ("Lukusäie kaatui – data ei päivity. Pysäytä ja aloita uudelleen.",
-                    "Read thread crashed – data is not updating. Stop and start again."),
-    "thread_silent": ("Lukusäie pysähtyi ilman virheilmoitusta.",
-                      "Read thread stopped without an error message."),
-    "read_error": ("Lukuvirhe", "Read error"),
-    "no_data": ("Ei dataa Arduinolta {s:.0f} s", "No data from Arduino for {s:.0f} s"),
-    "date_fmt": ("%d.%m.%Y %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S.%f"),
-    "default_dir": ("jannitelogi", "voltage_logs"),
-}
+
+def load_languages(folder=LANG_DIR):
+    langs = {}
+    for f in sorted(folder.glob("*.json")):
+        try:
+            data = json.loads(f.read_text(encoding="utf-8"))
+            langs[f.stem] = data
+        except (OSError, ValueError) as e:
+            print(f"{f}: {e}", file=sys.stderr)
+    if BASE_LANG not in langs:
+        raise SystemExit(f"{folder / (BASE_LANG + '.json')} puuttuu")
+    return dict(sorted(langs.items(), key=lambda kv: (kv[1].get("order", 100), kv[0])))
+
+
+LANGS = load_languages()
+LANGUAGES = {code: data.get("name", code) for code, data in LANGS.items()}
+LANG = BASE_LANG
+
+
+def tr(key, **kw):
+    text = LANGS[LANG]["strings"].get(key)
+    if text is None:
+        text = LANGS[BASE_LANG]["strings"][key]
+    return text.format(**kw) if kw else text
 
 
 def parse_ohms(text):
@@ -165,90 +93,6 @@ def divider_ratio(r1, r2):
     if not r2:
         raise ValueError("R2")
     return (r1 + r2) / r2
-
-
-# Savon murre: puuttuvat avaimet tulevat yleiskielestä
-SAVO = {
-    "conn": "Yhteys, jos sattuu olemaan",
-    "refresh_tip": "Kahtoo portit uuvestaan ja yrittää yhistää. Mittään ee luvata.",
-    "connecting": "Yhistellään {port}… kahvit kerkiää keittyä",
-    "connected": "Yhistetty: {port} – no niin, siinähän se",
-    "not_connected": "Ee yhteyttä – ⟳ yrittää uuvestaan, ku ee se eka kerralla kuitenkaan",
-    "auto": "Ihtestään",
-    "sim": "Simulaatio (Arduino on lomalla)",
-    "sim_connected": "Simuloetua dataa – ihan yhtä hyvvee ku oekee, melekeen",
-    "interval": "Näytteiven väli",
-    "interval_tip": "Tallennusväli. Arduino lähettää paketteja niin äkkiä ku yhteys antaa myöten;\n"
-                    "ohjelma ottaa niistä talteen yhen tämän välein, loput männöö menojaan.\n"
-                    "Arduino lähettää kehyksiä korkeentaan 10 000/s, eikä se siitä hikkoile.",
-    "ratio": "Muuntosuhe",
-    "r1": "R1 (ylähän)",
-    "r2": "R2 (maahan)",
-    "r_tip": "Vastuksen arvo ohmeina, vaekka 100k, 4k7, 4.7k, 1M, 220.\n"
-             "Jätä R1 tyhjäks, jos jakajoo ee oo. Kyllä se siitä tietää.",
-    "range": "Mittausalue",
-    "resolution": "Tarkkuus, suunnilleen",
-    "resolution_tip": "Yhen ADC-askeleen jännite: mittausalue / 16383 (14 bittiä).\n"
-                      "Vastusten toleranssit ja Vrefin heitot on sitten kuulijan vastuulla.",
-    "r_invalid": "Tuo vastusarvo ee kelepoo. Ee kelepoo ees savolaeselle.",
-    "ratio_tip": "Jännitteenjakajan muuntosuhe = (R1 + R2) / R2\nR1 = ylävastus, R2 = vastus maahan.\n"
-                 "Vaekka 15k / 1k → 16, tai jotaen sinne päen",
-    "channels": "Kanavat",
-    "input": "Tulo",
-    "now": "Justiinsa",
-    "recording": "Talteenotto",
-    "save_csv": "Pistä CSV-tiedostoon, ettei unohu",
-    "folder": "Kansio",
-    "folder_dlg": "Mihinkä nämä nyt pannaan",
-    "start": "▶ No alotetaanpa",
-    "stop": "■ Seis, nyt riittää",
-    "open_csv": "Avvoo vanha CSV…",
-    "open_dlg": "Mitäs vanhoja kahottaan",
-    "view": "Näkymä",
-    "follow": "Kahto uusinta",
-    "window": "Ikkuna",
-    "yauto": "Y-akseli ihtestään",
-    "all": "Koko historija (pitkä tarina)",
-    "screenshot": "Kuva kuvaajista naapurille näytettäväks",
-    "screenshot_tip": "Pistää kuvaajat PNG-kuvana tallennuskansioon ja leikepöyvälle (Ctrl+Shift+S).\n"
-                      "Sitten voe näyttee kaekille, mitä tuli mitattua.",
-    "screenshot_file": "kahtokee_tätä",
-    "screenshot_saved": "Kuva tallessa ja leikepöyvällä: {path} – mee ja näytä",
-    "language": "Kieli (tai murre)",
-    "digital": "Ykköset ja nollat",
-    "pullup": "Ylösvetovastukset",
-    "pullup_tip": "Kytkee mikrokontrollerin omat ylösvetovastukset tuloihin D2–D9.\n"
-                  "Muuten kytkemättömät tulot hyppii ku pässi narussa.",
-    "vref_lbl": "{v:.2f} V (AREF, ulukoenen)",
-    "vref_tip2": "Shieldillä AREF saa 3,3 V:n 1 kΩ:n vastuksen (R1) kautta, ja UNO R4 Miniman\n"
-                 "oma 5,1 kΩ vettää AREFia 5 V:hen: (3,3/1k + 5/5,1k) / (1/1k + 1/5,1k) ≈ 3,58 V.\n"
-                 "Ne siinä kahestaan vääntää, ja välistä tulloo tuo.\n"
-                 "VoltageTracer-firmware käyttää aena ulukoista AREF-referenssiä.",
-    "wrong_fw": "VoltageTracer-firmwarea ee löytyny ({port}). Siellä on jottae muuta. Lattaa "
-                "firmware/VoltageTracer Arduino IDE:llä (README), niin päästään asiaan.",
-    "unknown_fw": "outo firmware, mistä lie tullu",
-    "dark": "Tumma teema (yövuoroon)",
-    "error": "Ny meni pieleen",
-    "no_channels": "Valihtekee eres yks kanava. Ee tyhjästä voe mitata, ee savossakaan.",
-    "conn_failed": "Yhteys ee toeminu ({port}):\n{e}\n\nOnko Arduino kiinni ja onko portti vappaana "
-                   "(Serial Monitor kiinni)? Vai onko se taas kaapelin vika?",
-    "csv_failed": "CSV-tiedostoo ee saatu tehtyä:\n{e}\nEe se minun vika oo.",
-    "read_failed": "Tiedostoo ee saatu luettua:\n{e}\nOnko se ees CSV?",
-    "saved": "Tallessa: {path}",
-    "saving": "Tallennetaan: {path}",
-    "thread_dead": "Lukusäie heitti henkensä – data ee päevity. Pysäytä ja aloota uuvestaan.",
-    "thread_silent": "Lukusäie lähti sanomatta mittään. Ihan ku Pekka viime juhannuksena.",
-    "read_error": "Lukuvirhe",
-    "no_data": "Arduinolta ee oo kuulunu mittään {s:.0f} s. Nukkuuko se?",
-}
-
-
-def tr(key, **kw):
-    if LANG == "savo" and key in SAVO:
-        text = SAVO[key]
-    else:
-        text = STRINGS[key][1 if LANG == "en" else 0]
-    return text.format(**kw) if kw else text
 
 
 THREAD_ERRORS = []  # taustasäikeiden kaatumiset (sarjaportin lukusäie)
@@ -1385,8 +1229,9 @@ def main():
     app.setApplicationName("VoltageTracer")
     global LANG
     saved = QtCore.QSettings().value("language", "")
-    LANG = saved if saved in LANGUAGES else (
-        "fi" if QtCore.QLocale.system().name().startswith("fi") else "en")
+    system = QtCore.QLocale.system().name().split("_")[0]
+    LANG = saved if saved in LANGUAGES else (system if system in LANGUAGES else
+                                             "en" if "en" in LANGUAGES else BASE_LANG)
     apply_theme(QtCore.QSettings().value("dark", "true") in (True, "true"))
     app.main_window = MainWindow()
     app.main_window.show()
