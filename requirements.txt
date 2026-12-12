@@ -1,0 +1,4 @@
+pyfirmata2
+pyqtgraph
+PySide6
+numpy

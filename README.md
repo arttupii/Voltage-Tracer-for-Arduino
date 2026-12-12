@@ -1,0 +1,44 @@
+# Voltage Tracer for Arduino
+
+Long-term voltage logger for Arduino analog inputs – a bit like a logic analyzer, but for voltages.
+The Arduino runs the stock **StandardFirmata** sketch; all logic is in a Python desktop app.
+
+## Features
+
+- Records all (or selected) analog inputs A0–A5 / A0–A7 / A0–A15
+- Selectable ADC reference voltage (Vref) and a per-channel divider ratio `(R1 + R2) / R2`
+- Stacked per-channel plots on a shared, zoomable time axis (pyqtgraph, peak downsampling – fast with hours of data)
+- Follow mode with a 10 s … 7 day window, or full-history view
+- Cursor readout of all channels at the mouse position
+- Continuous CSV logging (flushed while running) and reopening of saved logs
+- ADC saturation indicator
+
+## Setup
+
+1. Arduino IDE → **File → Examples → Firmata → StandardFirmata** → upload.
+2. Install and run:
+
+```bash
+pip install -r requirements.txt
+python voltage_tracer.py
+```
+
+## Usage
+
+Pick the port (or *Automaattinen*), board type, sample interval, Vref and divider ratios, then press **Aloita**.
+Mouse wheel zooms time, drag pans, right-click opens the view menu.
+
+## Notes
+
+- **Vref is only used for scaling.** StandardFirmata uses the board's default reference. On USB power the Uno's "5 V" is often 4.8–5.1 V – measure it and enter the real value.
+  To use the internal 1.1 V or an external AREF, add `analogReference(...)` to StandardFirmata's `setup()` – never feed a voltage into AREF before that.
+- Practical minimum sample interval is ~10 ms for six channels (Firmata at 57600 baud). Timestamps come from the host clock, so expect a few ms of USB jitter.
+- Firmata reports 10-bit values regardless of the board's ADC resolution.
+
+## CSV format
+
+```
+# vref=5.0 interval_ms=20 A0_ratio=11.0 A1_ratio=1.0
+time_unix,local_time,A0_V,A1_V
+1797069779.588,2026-12-12 12:02:59.588,2.5000,4.1830
+```
