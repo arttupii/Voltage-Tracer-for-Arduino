@@ -501,7 +501,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.dpins, self.dcurves, self.dbufs, self.dplots = [], [], {}, []
         self._cur_lines, self._cur_pos, self._cur_sync = [], [0.0, 0.0], False
         self._trig_lines, self._level_line = [], None
-        self._fft_plots, self._follow_before_fft = set(), None
+        self._fft_plots = set()
         self._trig, self._armed, self._trig_time, self._trig_end = None, False, None, None
         self._dig_state = {}
         self._dig_pending = []  # (t, pin, arvo) digitaali-CSV:hen
@@ -981,16 +981,14 @@ class MainWindow(QtWidgets.QMainWindow):
             self.follow_cb.setChecked(False)
 
     def _setup_fft(self):
-        """pyqtgraph:n Plot Options → FFT: kaista irti aika-akselista ja seurannasta niin kauan kuin FFT on päällä."""
-        self._fft_plots, self._follow_before_fft = set(), None
+        """pyqtgraph:n Plot Options → FFT: kaista irti yhteisestä aika-akselista niin kauan kuin FFT on päällä.
+        Seuraa uusinta -valintaan FFT ei vaikuta."""
+        self._fft_plots = set()
         for p in self.plots:
             p.ctrl.fftCheck.toggled.connect(lambda on, p=p: self._fft_toggled(p, on))
 
     def _fft_toggled(self, p, on):
         if on:
-            if not self._fft_plots:  # ensimmäinen FFT-kaista: muista seuranta ja pysäytä se
-                self._follow_before_fft = self.follow_cb.isChecked()
-                self.follow_cb.setChecked(False)
             self._fft_plots.add(p)
             p.setXLink(None)
             axis = pg.AxisItem("bottom")
@@ -1000,9 +998,6 @@ class MainWindow(QtWidgets.QMainWindow):
         else:
             self._fft_plots.discard(p)
             p.setAxisItems({"bottom": pg.DateAxisItem()})
-            if not self._fft_plots and self._follow_before_fft is not None:
-                self.follow_cb.setChecked(self._follow_before_fft)  # takaisin alkuperäiseen tilaan
-                self._follow_before_fft = None
         self._apply_visibility()
 
     def _add_overlays(self):
