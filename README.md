@@ -21,10 +21,22 @@ The earlier UNO R3 version is kept in the branch [`uno-r3`](../../tree/uno-r3) b
 - Plot screenshot to PNG (output folder) and clipboard – button under *View* or Ctrl+Shift+S
 - Side panel sections can be collapsed from their titles; the state is remembered
 - Dark (default) or light theme
-- Finnish, Savo and Kainuu dialects, English and Swedish UI (defaults to the system language, switch under *View → Language*);
-  each language is a JSON file in `lang/` – add a file to add a language, missing texts fall back to Finnish
+- Multilingual UI, see [Languages](#languages)
 - Warns if the serial read thread crashes or the board stops sending data
 - Settings (port, resistors, channels, language, CSV folder, view, window size) are remembered between sessions
+
+## Languages
+
+| Language | File | Notes |
+|---|---|---|
+| Finnish (Suomi) | `lang/fi.json` | Base language |
+| Savo | `lang/savo.json` | Humorous Savo dialect |
+| Kainuu | `lang/kainuu.json` | Humorous Kainuu dialect |
+| English | `lang/en.json` | |
+| Swedish (Svenska) | `lang/sv.json` | |
+
+The app starts in the system language if it is available, otherwise in English; switch under *View → Language*.
+Each language is a JSON file in `lang/` – add a file to add a language, missing texts fall back to Finnish.
 
 ## Setup
 
