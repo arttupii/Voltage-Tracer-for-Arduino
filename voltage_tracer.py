@@ -410,25 +410,25 @@ class Section(QtWidgets.QWidget):
 
 
 class ChannelRow:
-    def __init__(self, grid, row, ch):
-        self.cb = QtWidgets.QCheckBox(f"A{ch}", checked=True)
-        self.cb.setStyleSheet(f"color: {channel_color(ch).name()}; font-weight: bold;")
+    """Tulon nimi, tallennusvalinta (cb), näkyvyysvalinta (show) ja nykyarvo."""
+    def __init__(self, grid, row, name, color):
+        self.name = QtWidgets.QLabel(name)
+        self.name.setStyleSheet(f"color: {color}; font-weight: bold;")
+        self.cb = QtWidgets.QCheckBox(checked=True)
+        self.cb.setToolTip(tr("rec_tip"))
+        self.show = QtWidgets.QCheckBox(checked=True)
+        self.show.setToolTip(tr("show_tip"))
         self.value = QtWidgets.QLabel("–")
         self.value.setAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
         self.value.setMinimumWidth(80)
         self.value.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
-        grid.addWidget(self.cb, row, 0)
-        grid.addWidget(self.value, row, 1)
+        grid.addWidget(self.name, row, 0)
+        grid.addWidget(self.cb, row, 1, QtCore.Qt.AlignHCenter)
+        grid.addWidget(self.show, row, 2, QtCore.Qt.AlignHCenter)
+        grid.addWidget(self.value, row, 3)
 
     def set_enabled(self, on):
         self.cb.setEnabled(on)
-
-
-class DigitalRow(ChannelRow):
-    def __init__(self, grid, row, pin):
-        super().__init__(grid, row, 0)
-        self.cb.setText(f"D{pin}")
-        self.cb.setStyleSheet(f"color: {DIGITAL_COLOR}; font-weight: bold;")
 
 
 def step_xy(t, v, t_end):
@@ -460,7 +460,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.buf = None
         self.names, self.chans = [], []
         self.plots, self.curves, self.vlines = [], [], []
-        self._lane_rows, self._xref = [], None
+        self._lane_rows, self._lane_shown, self._xref = [], [], None
         self.dpins, self.dcurves, self.dbufs = [], [], {}
         self._dig_state = {}
         self._dig_pending = []  # (t, pin, arvo) digitaali-CSV:hen
@@ -624,10 +624,7 @@ class MainWindow(QtWidgets.QMainWindow):
         """Näytenopeus ja datamäärä tunnissa valitulla välillä ja kanavamäärällä."""
         if not hasattr(self, "interval_info") or not hasattr(self, "ch_rows"):
             return
-        if getattr(self, "recording", False):  # kesken tallennuksen: tallennettavat kanavat
-            n = len(self.chans)
-        else:
-            n = sum(r.cb.isChecked() for r in self.ch_rows)
+        n = sum(r.cb.isChecked() for r in self.ch_rows)
         rate = min(1000 / self.interval_sb.value(), FRAME_RATE)
         frames_h = rate * 3600
         csv_b = frames_h * (45 + 8 * n)  # aikaleimat µs-tarkkuudella + "x.xxxx," / kanava
@@ -706,16 +703,22 @@ class MainWindow(QtWidgets.QMainWindow):
             if w:
                 w.deleteLater()
         self.ch_grid.addWidget(QtWidgets.QLabel(f"<b>{tr('input')}</b>"), 0, 0)
-        self.ch_grid.addWidget(QtWidgets.QLabel(f"<b>{tr('now')}</b>"), 0, 1, QtCore.Qt.AlignRight)
+        for col, key in ((1, "rec"), (2, "show")):
+            lbl = QtWidgets.QLabel(f"<b>{tr(key)}</b>")
+            lbl.setToolTip(tr(key + "_tip"))
+            self.ch_grid.addWidget(lbl, 0, col, QtCore.Qt.AlignHCenter)
+        self.ch_grid.addWidget(QtWidgets.QLabel(f"<b>{tr('now')}</b>"), 0, 3, QtCore.Qt.AlignRight)
+        self.ch_grid.setColumnStretch(3, 1)
         n = ANALOG_COUNT
-        self.ch_rows = [ChannelRow(self.ch_grid, ch + 1, ch) for ch in range(n)]
+        self.ch_rows = [ChannelRow(self.ch_grid, ch + 1, f"A{ch}", channel_color(ch).name()) for ch in range(n)]
         for ch, r in enumerate(self.ch_rows):
             enabled = self._ch_cfg.get(str(ch), True)
             if isinstance(enabled, list):  # vanha muoto [enabled, ratio]
                 enabled = enabled[0]
             r.cb.setChecked(bool(enabled))
+            r.show.setChecked(bool(self._ch_cfg.get(f"show{ch}", True)))
             r.cb.toggled.connect(self._update_interval_info)
-            r.cb.toggled.connect(self._apply_visibility)
+            r.show.toggled.connect(self._apply_visibility)
         self._update_interval_info()
         row = n + 1
         self.ch_grid.addWidget(QtWidgets.QLabel(f"<b>{tr('digital')}</b>"), row, 0)
@@ -723,12 +726,13 @@ class MainWindow(QtWidgets.QMainWindow):
         self.pullup_cb.setToolTip(tr("pullup_tip"))
         self.pullup_cb.setChecked(self.settings.value("pullup", "false") in (True, "true"))
         self.pullup_cb.toggled.connect(self._send_pullups)
-        self.ch_grid.addWidget(self.pullup_cb, row, 1)
+        self.ch_grid.addWidget(self.pullup_cb, row, 1, 1, 3)
         self.dig_rows = {}
         for i, pin in enumerate(DIGITAL_PINS):
-            r = DigitalRow(self.ch_grid, row + 1 + i, pin)
+            r = ChannelRow(self.ch_grid, row + 1 + i, f"D{pin}", DIGITAL_COLOR)
             r.cb.setChecked(bool(self._ch_cfg.get(f"D{pin}", True)))
-            r.cb.toggled.connect(self._apply_visibility)
+            r.show.setChecked(bool(self._ch_cfg.get(f"showD{pin}", True)))
+            r.show.toggled.connect(self._apply_visibility)
             self.dig_rows[pin] = r
 
     # ---------- asetukset ----------
@@ -774,8 +778,10 @@ class MainWindow(QtWidgets.QMainWindow):
     def _save_settings(self):
         for ch, r in enumerate(self.ch_rows):
             self._ch_cfg[str(ch)] = r.cb.isChecked()
+            self._ch_cfg[f"show{ch}"] = r.show.isChecked()
         for pin, r in self.dig_rows.items():
             self._ch_cfg[f"D{pin}"] = r.cb.isChecked()
+            self._ch_cfg[f"showD{pin}"] = r.show.isChecked()
         s = self.settings
         s.setValue("pullup", "true" if self.pullup_cb.isChecked() else "false")
         s.setValue("channels", json.dumps(self._ch_cfg))
@@ -799,10 +805,8 @@ class MainWindow(QtWidgets.QMainWindow):
     def _set_running(self, running):
         for w in self._settings_widgets:
             w.setEnabled(not running)
-        recorded = {id(r) for r in self._lane_rows if r is not None} if running else set()
         for r in [*self.ch_rows, *self.dig_rows.values()]:
-            # tallennuksen aikana valinta vain näyttää/piilottaa tallennettavan kaistan
-            r.set_enabled(not running or id(r) in recorded)
+            r.set_enabled(not running)  # näkyvyysvalinta toimii aina
         self.pullup_cb.setEnabled(not running)
         self.open_btn.setEnabled(not running)
         self.start_btn.setText(tr("stop") if running else tr("start"))
@@ -858,16 +862,20 @@ class MainWindow(QtWidgets.QMainWindow):
         self._apply_y()
 
     def _apply_visibility(self, *_):
-        """Piilottaa kaistat, joiden valinta on pois. Ei vaikuta tallennukseen."""
+        """Näyttää vain kaistat, joiden Näytä-valinta on päällä. Ei vaikuta tallennukseen."""
         if not self.plots:
             return
-        vis = [r is None or r.cb.isChecked() for r in self._lane_rows]
+        vis = [r is None or r.show.isChecked() for r in self._lane_rows]
+        self._lane_shown = vis
         shown = [p for p, v in zip(self.plots, vis) if v]
         ref = shown[0] if shown else self.plots[0]
         x_range = self._xref.vb.viewRange()[0] if self._xref is not None else None
-        for p, v in zip(self.plots, vis):
+        # piilotetut pois asettelusta kokonaan, näkyvät uudelleen riveille 0..n
+        self.glw.clear()
+        for row, p in enumerate(shown):
+            self.glw.addItem(p, row=row, col=0)
+        for p in self.plots:
             p.setXLink(None)
-            p.setVisible(v)
             p.getAxis("bottom").setStyle(showValues=bool(shown) and p is shown[-1])
         for p in shown:  # x-linkitys näkyvään kaistaan: piilotetun geometria ei kelpaa
             if p is not ref:
@@ -901,7 +909,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _mouse_moved(self, pos):
         if not self.plots:
             return
-        if not any(p.isVisible() and p.sceneBoundingRect().contains(pos) for p in self.plots):
+        if not any(v and p.sceneBoundingRect().contains(pos) for p, v in zip(self.plots, self._lane_shown)):
             return
         x = self._xref.vb.mapSceneToView(pos).x()
         for vl in self.vlines:
@@ -915,9 +923,9 @@ class MainWindow(QtWidgets.QMainWindow):
                     i -= 1
                 when_t = t[i]
                 parts += [f"{n}={v[i, k]:7.3f} V" for k, n in enumerate(self.names)
-                          if self.plots[k].isVisible()]
+                          if self._lane_shown[k]]
         for j, pin in enumerate(self.dpins):
-            if not self.plots[len(self.names) + j].isVisible():
+            if not self._lane_shown[len(self.names) + j]:
                 continue
             t, v = self.dbufs[pin].view()
             i = np.searchsorted(t, x, side="right") - 1

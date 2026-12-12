@@ -60,6 +60,9 @@
     "thread_dead": "Lukusäie heitti henkensä – data ei päivity. Pysäytä ja aloita uuvestaan, niinku joka kevät.",
     "thread_silent": "Lukusäie lähti sanomatta mitään. Normaali kainuulainen hyvästely.",
     "read_error": "Lukuvirhe",
-    "no_data": "Arduinolta ei oo kuulunu mitään {s:.0f} s. Ei se oo rikki, se vaan miettii. Täälä mietitään ennen ku puhutaan."
+    "no_data": "Arduinolta ei oo kuulunu mitään {s:.0f} s. Ei se oo rikki, se vaan miettii. Täälä mietitään ennen ku puhutaan.",
+    "rec": "Talteen",
+    "show": "Kahto",
+    "show_tip": "Näyttää tai piilottaa kaistan. Saa vaihtaa kesken tallennuksenki, talteen mänöö silti kaikki. Niinku kaamoksessa: ei näy, mutta on siellä."
   }
 }

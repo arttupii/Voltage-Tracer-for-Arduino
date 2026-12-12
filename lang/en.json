@@ -64,6 +64,10 @@
     "read_error": "Read error",
     "no_data": "No data from Arduino for {s:.0f} s",
     "date_fmt": "%Y-%m-%d %H:%M:%S.%f",
-    "default_dir": "voltage_logs"
+    "default_dir": "voltage_logs",
+    "rec": "Rec",
+    "rec_tip": "Recorded and plotted. Chosen before Start.",
+    "show": "Show",
+    "show_tip": "Shows or hides the lane. Can be changed during recording; does not affect what is recorded."
   }
 }

@@ -64,6 +64,10 @@
     "read_error": "Lukuvirhe",
     "no_data": "Ei dataa Arduinolta {s:.0f} s",
     "date_fmt": "%d.%m.%Y %H:%M:%S.%f",
-    "default_dir": "jannitelogi"
+    "default_dir": "jannitelogi",
+    "rec": "Tall.",
+    "rec_tip": "Tallennetaan ja piirretään. Valitaan ennen Startia.",
+    "show": "Näytä",
+    "show_tip": "Näyttää tai piilottaa kaistan. Voi vaihtaa myös tallennuksen aikana; ei vaikuta tallennukseen."
   }
 }

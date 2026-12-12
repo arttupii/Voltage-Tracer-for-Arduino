@@ -60,6 +60,9 @@
     "thread_dead": "Lukusäie heitti henkensä – data ee päevity. Pysäytä ja aloota uuvestaan.",
     "thread_silent": "Lukusäie lähti sanomatta mittään. Ihan ku Pekka viime juhannuksena.",
     "read_error": "Lukuvirhe",
-    "no_data": "Arduinolta ee oo kuulunu mittään {s:.0f} s. Nukkuuko se?"
+    "no_data": "Arduinolta ee oo kuulunu mittään {s:.0f} s. Nukkuuko se?",
+    "rec": "Talteen",
+    "show": "Kahtele",
+    "show_tip": "Näyttää tai piilottaa kaistan. Saap vaihtoo kesken tallennuksenkii, eikä se tallennukseen vaekuta. Sama kuin ois silimät kiinni: maailma pyörii silti."
   }
 }

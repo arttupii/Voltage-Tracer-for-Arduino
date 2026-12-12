@@ -64,6 +64,10 @@
     "read_error": "Läsfel",
     "no_data": "Ingen data från Arduino på {s:.0f} s",
     "date_fmt": "%Y-%m-%d %H:%M:%S.%f",
-    "default_dir": "spanningsloggar"
+    "default_dir": "spanningsloggar",
+    "rec": "Spara",
+    "rec_tip": "Sparas och ritas. Väljs före Start.",
+    "show": "Visa",
+    "show_tip": "Visar eller döljer grafen. Kan ändras under inspelningen; påverkar inte vad som sparas."
   }
 }
