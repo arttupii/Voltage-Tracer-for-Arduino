@@ -58,16 +58,24 @@ static inline __attribute__((always_inline)) byte readDigital() {
 }
 
 // Pin change interrupts: D2..D7 = PCINT18..23 (port D), D8..D9 = PCINT0..1 (port B)
+const byte PCINT_ON = _BV(PCIE2) | _BV(PCIE0);
+
+void pushEdge(byte d) {
+  byte i = (edgeHead + edgeCount) % EDGE_QUEUE;
+  edgeTime[i] = micros();       // works with interrupts off (handles a pending timer0 overflow)
+  edgeState[i] = d;
+  edgeCount++;
+}
+
 void digitalChanged() {
   byte d = readDigital();
   if (d == isrDigital) return;  // other pins of the port, or already back
   isrDigital = d;
-  if (streaming && edgeCount < EDGE_QUEUE) {
-    byte i = (edgeHead + edgeCount) % EDGE_QUEUE;
-    edgeTime[i] = micros();     // works with interrupts off (handles a pending timer0 overflow)
-    edgeState[i] = d;
-    edgeCount++;
-  }
+  pushEdge(d);
+  // Queue full: the inputs change faster than the link can report. Switch the
+  // interrupts off so they cannot starve loop() (UART, ADC, commands); loop()
+  // turns them back on when the queue has room again.
+  if (edgeCount >= EDGE_QUEUE) PCICR = 0;
 }
 ISR(PCINT2_vect) { digitalChanged(); }
 ISR(PCINT0_vect) { digitalChanged(); }
@@ -130,8 +138,7 @@ void setup() {
   isrDigital = reportedDigital = readDigital();
   PCMSK2 = 0xFC;                    // D2..D7
   PCMSK0 = 0x03;                    // D8..D9
-  PCIFR = _BV(PCIF2) | _BV(PCIF0);  // clear old flags
-  PCICR = _BV(PCIE2) | _BV(PCIE0);
+  // PCICR stays 0 until 'S': a fast signal can never block the commands
   adcStart(0);
 }
 
@@ -157,10 +164,12 @@ void loop() {
           ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
             edgeCount = 0;
             isrDigital = reportedDigital = readDigital();
+            PCIFR = _BV(PCIF2) | _BV(PCIF0);
+            PCICR = PCINT_ON;
             streaming = true;
           }
           break;
-        case 'X': streaming = false; break;
+        case 'X': streaming = false; PCICR = 0; break;
         case 'P': setPullups(true); break;
         case 'p': setPullups(false); break;
         case 'B': baudPending = true; break;
@@ -183,6 +192,17 @@ void loop() {
           edgeHead = (edgeHead + 1) % EDGE_QUEUE;
           edgeCount--;
           edge = true;
+        }
+        // interrupts were switched off by a full queue: back on at half full,
+        // and report the current state if it changed in the meantime
+        if (!PCICR && edgeCount <= EDGE_QUEUE / 2) {
+          byte d = readDigital();
+          if (d != isrDigital) {
+            isrDigital = d;
+            pushEdge(d);
+          }
+          PCIFR = _BV(PCIF2) | _BV(PCIF0);
+          PCICR = PCINT_ON;
         }
       }
       buildPacket(edge ? t : micros(), reportedDigital);

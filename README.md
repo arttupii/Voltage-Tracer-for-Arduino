@@ -72,7 +72,9 @@ Mouse wheel zooms time, drag pans, right-click opens the view menu.
 - Timestamps come from the Arduino's `micros()` (4 µs) and are mapped to the PC clock (minimum-delay tracking, follows the resonator drift), so USB latency does not show in the data.
 - D2–D9 use pin change interrupts: every change is timestamped with `micros()` (4 µs) in the interrupt and sent in its own
   packet before the next regular frame (up to 16 changes are queued while a packet is going out). Pulses shorter than the
-  interrupt latency (a few µs) can be missed. Good for servo PWM, IR remotes, slow UART (≤ 2400 baud) and handshakes – not for
+  interrupt latency (a few µs) can be missed. If the inputs change faster than the link can report (queue full), the
+  interrupts are switched off until the queue is half empty, so a fast signal cannot stall the ADC, the UART or the commands;
+  the state is re-read when they come back on, so the lanes stay correct but edges in between are skipped. Good for servo PWM, IR remotes, slow UART (≤ 2400 baud) and handshakes – not for
   I²C/SPI.
 
 ## Protocol
