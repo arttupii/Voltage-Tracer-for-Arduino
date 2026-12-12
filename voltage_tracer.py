@@ -2,7 +2,7 @@
 """
 Voltage Tracer for Arduino – logs Arduino analog inputs and plots them on a timeline.
 
-Arduino:  Arduino IDE → File → Examples → Firmata → AnalogFirmata (sends every 20 ms)
+Arduino:  firmware/VoltageTracerFirmata – upload with the Arduino IDE (see README)
 Install:  pip install -r requirements.txt
 Run:      python voltage_tracer.py
 
@@ -51,14 +51,10 @@ STRINGS = {
     "auto": ("Automaattinen", "Automatic"),
     "board": ("Lauta", "Board"),
     "interval": ("Näyteväli", "Sample interval"),
-    "interval_tip": ("Tallennusväli, min 20 ms. AnalogFirmata lähettää näytteen aina 20 ms välein;\n"
+    "interval_tip": ("Tallennusväli, min 20 ms. Firmware lähettää näytteen aina 20 ms välein;\n"
                      "pidemmällä välillä ohjelma tallentaa vain osan näytteistä.",
-                     "Recording interval, min 20 ms. AnalogFirmata always sends a sample every 20 ms;\n"
+                     "Recording interval, min 20 ms. The firmware always sends a sample every 20 ms;\n"
                      "with a longer interval the app keeps only some of the samples."),
-    "vref_tip": ("ADC:n referenssijännite. Tarkkuutta varten mittaa todellinen\n"
-                 "5 V / AREF yleismittarilla ja kirjoita arvo tähän.",
-                 "ADC reference voltage. For accuracy, measure the actual\n"
-                 "5 V / AREF with a multimeter and enter the value here."),
     "ratio": ("Muuntosuhde", "Divider ratio"),
     "r1": ("R1 (ylä)", "R1 (top)"),
     "r2": ("R2 (maahan)", "R2 (to GND)"),
@@ -69,9 +65,9 @@ STRINGS = {
     "range": ("Mittausalue", "Input range"),
     "resolution": ("Tarkkuus", "Resolution"),
     "resolution_tip": ("Yhden ADC-askeleen jännite: mittausalue / 1023 (Firmata, 10 bittiä).\n"
-                       "Ei sisällä vastusten toleranssia eikä Vrefin virhettä.",
+                       "Ei sisällä vastusten toleranssia eikä 3,3 V:n virhettä.",
                        "Voltage of one ADC step: input range / 1023 (Firmata, 10 bits).\n"
-                       "Does not include resistor tolerance or Vref error."),
+                       "Does not include resistor tolerance or 3.3 V error."),
     "r_invalid": ("Vastusarvo ei kelpaa.", "Invalid resistor value."),
     "ratio_tip": ("Jännitteenjakajan muuntosuhde = (R1 + R2) / R2\n"
                   "R1 = ylävastus, R2 = vastus maahan.\nEsim. 100k / 10k → 11",
@@ -94,14 +90,23 @@ STRINGS = {
     "yauto": ("Y-akseli automaattisesti", "Auto-scale Y axis"),
     "all": ("Koko historia", "Full history"),
     "language": ("Kieli", "Language"),
+    "vref_lbl": ("3,3 V (AREF, ulkoinen)", "3.3 V (AREF, external)"),
+    "vref_tip2": ("Shieldillä AREF on kytketty 3,3 V:iin. VoltageTracerFirmata asettaa\n"
+                  "analogReference(EXTERNAL) ennen ensimmäistä mittausta.",
+                  "The shield ties AREF to 3.3 V. VoltageTracerFirmata sets\n"
+                  "analogReference(EXTERNAL) before the first measurement."),
+    "wrong_fw": ("Laudalla on {fw}, ei VoltageTracerFirmata. Mittausta ei käynnistetä "
+                 "(AREF-oikosulun vaara). Lataa firmware/VoltageTracerFirmata Arduino IDE:llä (README).",
+                 "The board runs {fw}, not VoltageTracerFirmata. Measuring is blocked "
+                 "(AREF short risk). Upload firmware/VoltageTracerFirmata with the Arduino IDE (README)."),
+    "unknown_fw": ("tuntematon firmware", "unknown firmware"),
     "dark": ("Tumma teema", "Dark theme"),
     "error": ("Virhe", "Error"),
-    "vref_nan": ("Vref ei ole luku.", "Vref is not a number."),
     "no_channels": ("Valitse vähintään yksi kanava.", "Select at least one channel."),
-    "conn_failed": ("Yhteys epäonnistui ({port}):\n{e}\n\nOnko Arduinossa AnalogFirmata "
+    "conn_failed": ("Yhteys epäonnistui ({port}):\n{e}\n\nOnko Arduino kytketty "
                     "ja onko portti vapaa (esim. Serial Monitor kiinni)?",
-                    "Connection failed ({port}):\n{e}\n\nIs AnalogFirmata "
-                    "on the Arduino and is the port free (e.g. Serial Monitor closed)?"),
+                    "Connection failed ({port}):\n{e}\n\nIs the Arduino connected "
+                    "and is the port free (e.g. Serial Monitor closed)?"),
     "csv_failed": ("CSV-tiedostoa ei voitu luoda:\n{e}", "Could not create CSV file:\n{e}"),
     "read_failed": ("Tiedoston luku epäonnistui:\n{e}", "Could not read file:\n{e}"),
     "saved": ("Tallennettu: {path}", "Saved: {path}"),
@@ -166,7 +171,9 @@ def _thread_excepthook(args):
 threading.excepthook = _thread_excepthook
 
 SATURATION = 0.998  # raaka-arvo (0..1), jonka yli ADC katsotaan saturoituneeksi
-FIRMATA_INTERVAL_MS = 20  # AnalogFirmata lähettää kiinteästi 20 ms välein
+FIRMATA_INTERVAL_MS = 20  # firmware lähettää kiinteästi 20 ms välein
+VREF = 3.3  # shieldillä AREF = 3,3 V, firmware käyttää analogReference(EXTERNAL)
+FIRMWARE_NAME = "VoltageTracerFirmata"
 
 
 def apply_theme(dark):
@@ -230,8 +237,9 @@ class DataBuffer:
 
 
 class Connector(QtCore.QObject):
-    """Välittää taustasäikeessä avatun yhteyden pääsäikeeseen."""
+    """Välittää taustasäikeiden tulokset pääsäikeeseen."""
     done = QtCore.Signal(int, object, str)
+
 
 
 class ChannelRow:
@@ -262,6 +270,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._warned = False
         self._connector = Connector()
         self._connector.done.connect(self._on_connected)
+
         self._conn_timer = QtCore.QTimer(self, singleShot=True, interval=300)
         self._conn_timer.timeout.connect(self._connect)
         self.buf = None
@@ -310,12 +319,11 @@ class MainWindow(QtWidgets.QMainWindow):
                                               value=FIRMATA_INTERVAL_MS, singleStep=10, suffix=" ms")
         self.interval_sb.setToolTip(tr("interval_tip"))
         f.addRow(tr("interval"), self.interval_sb)
-        self.vref_cb = QtWidgets.QComboBox(editable=True)
-        self.vref_cb.addItems(["5.0", "3.3", "1.1", "2.56"])
-        self.vref_cb.setToolTip(tr("vref_tip"))
-        f.addRow("Vref (V)", self.vref_cb)
+        vref_lbl = QtWidgets.QLabel(tr("vref_lbl"))
+        vref_lbl.setToolTip(tr("vref_tip2"))
+        f.addRow("Vref", vref_lbl)
         self.r1_le = QtWidgets.QLineEdit(placeholderText="15k")
-        self.r2_le = QtWidgets.QLineEdit(placeholderText="1.2k")
+        self.r2_le = QtWidgets.QLineEdit(placeholderText="1k")
         for le, key in ((self.r1_le, "r1"), (self.r2_le, "r2")):
             le.setToolTip(tr("r_tip"))
             le.textChanged.connect(self._update_ratio)
@@ -328,7 +336,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self.res_lbl = QtWidgets.QLabel()
         self.res_lbl.setToolTip(tr("resolution_tip"))
         f.addRow(tr("resolution"), self.res_lbl)
-        self.vref_cb.currentTextChanged.connect(self._update_ratio)
         lay.addWidget(g)
 
         g = QtWidgets.QGroupBox(tr("channels"))
@@ -405,15 +412,14 @@ class MainWindow(QtWidgets.QMainWindow):
         self.statusBar().addPermanentWidget(self.readout, 1)
 
         self._settings_widgets = [self.port_cb, refresh, self.board_cb, self.interval_sb,
-                                  self.vref_cb, self.r1_le, self.r2_le, self.save_cb, self.dir_le, browse,
+                                  self.r1_le, self.r2_le, self.save_cb, self.dir_le, browse,
                                   self.lang_cb]
         self._fill_ports()
         self._update_ratio()
 
     def _ratio(self):
         """Palauttaa (vref, muuntosuhde). Virheellinen syöte -> ValueError."""
-        vref = float(self.vref_cb.currentText().replace(",", "."))
-        return vref, divider_ratio(parse_ohms(self.r1_le.text()), parse_ohms(self.r2_le.text()))
+        return VREF, divider_ratio(parse_ohms(self.r1_le.text()), parse_ohms(self.r2_le.text()))
 
     def _update_ratio(self, *_):
         try:
@@ -476,9 +482,8 @@ class MainWindow(QtWidgets.QMainWindow):
         if i >= 0:
             self.port_cb.setCurrentIndex(i)
         self.interval_sb.setValue(int(s.value("interval_ms", FIRMATA_INTERVAL_MS)))
-        self.vref_cb.setCurrentText(str(s.value("vref", self.vref_cb.currentText())))
         self.r1_le.setText(str(s.value("r1", "15k")))   # shieldin vastukset (README: Hardware)
-        self.r2_le.setText(str(s.value("r2", "1.2k")))
+        self.r2_le.setText(str(s.value("r2", "1k")))
         self.save_cb.setChecked(s.value("save_csv", "true") in (True, "true"))
         self.dir_le.setText(str(s.value("csv_dir", self.dir_le.text())))
         self.window_cb.setCurrentIndex(int(s.value("window_idx", self.window_cb.currentIndex())))
@@ -512,7 +517,6 @@ class MainWindow(QtWidgets.QMainWindow):
         s.setValue("board", self.board_cb.currentText())
         s.setValue("port", self.port_cb.currentData() or "")
         s.setValue("interval_ms", self.interval_sb.value())
-        s.setValue("vref", self.vref_cb.currentText())
         s.setValue("r1", self.r1_le.text())
         s.setValue("r2", self.r2_le.text())
         s.setValue("save_csv", "true" if self.save_cb.isChecked() else "false")
@@ -622,6 +626,13 @@ class MainWindow(QtWidgets.QMainWindow):
         def work():
             try:
                 board, err = cls(port), ""
+                if not getattr(board, "firmware", None):  # kysy nimeä, jos se ei tullut käynnistyksessä
+                    board.send_sysex(pyfirmata2.pyfirmata2.REPORT_FIRMWARE, [])
+                    deadline = time.time() + 1.5
+                    while not board.firmware and time.time() < deadline:
+                        while board.bytes_available():
+                            board.iterate()
+                        time.sleep(0.02)
             except Exception as e:
                 board, err = None, str(e)
             self._connector.done.emit(gen, board, err)
@@ -635,6 +646,13 @@ class MainWindow(QtWidgets.QMainWindow):
         if board is None:
             self._set_conn(tr("not_connected"), "red")
             self.conn_lbl.setToolTip(tr("conn_failed", port=self.port_cb.currentText(), e=err))
+            return
+        fw = getattr(board, "firmware", None)
+        if fw != FIRMWARE_NAME:
+            # Älä pyydä analogiarvoja: muu firmware käyttää DEFAULT-referenssiä -> AREF-oikosulku
+            self._close_board(board)
+            self._set_conn(tr("wrong_fw", fw=fw or tr("unknown_fw")), "red")
+            self.conn_lbl.setToolTip("")
             return
         self.board = board
         n = min(len(board.analog), len(self.ch_rows))
