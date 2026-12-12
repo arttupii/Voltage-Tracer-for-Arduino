@@ -117,6 +117,8 @@ DIGITAL_PINS = list(range(2, 10))  # D2–D9 = paketin digitaalitavun bitit 0..7
 DIGITAL_COLOR = "#4fc3f7"
 DIGITAL_LANE_H = 60                # px, digitaalikaistan korkeus
 LEFT_AXIS_WIDTH = 72               # px, y-akselin leveys kaikissa kaistoissa
+CURSOR_COLORS = ("#ffffff", "#ff4081")  # kursorit C1, C2
+TRIGGER_COLOR = "#ff9800"          # liipaisuhetki ja -taso
 
 # Firmwaren protokolla (firmware/VoltageTracer/VoltageTracer.ino), USB-sarjaportti
 FIRMWARE_ID = b"VoltageTracer 2 R4 14"
@@ -338,6 +340,23 @@ def apply_theme(dark):
     app.setPalette(pal)
 
 
+def fmt_dt(d):
+    """Aikaero sopivalla yksiköllä."""
+    a = abs(d)
+    if a < 1e-3:
+        return f"{d * 1e6:.1f} µs"
+    if a < 1:
+        return f"{d * 1e3:.3f} ms"
+    return f"{d:.4f} s"
+
+
+def fmt_clock(x):
+    try:
+        return dt.datetime.fromtimestamp(x).strftime("%H:%M:%S.%f")[:-3]
+    except (OverflowError, OSError, ValueError):
+        return "–"
+
+
 def channel_color(idx):
     return pg.intColor(idx, hues=16, values=1, maxValue=255, minValue=200)
 
@@ -371,6 +390,22 @@ class DataBuffer:
     def view(self):
         with self.lock:
             return self.t[:self.n], self.v[:self.n]
+
+    def drop_before(self, t0, keep_state=False):
+        """Poistaa näytteet ennen hetkeä t0. keep_state: viimeisin tila siirretään hetkeen t0 (digitaali)."""
+        with self.lock:
+            i = int(np.searchsorted(self.t[:self.n], t0))
+            if keep_state and i > 0:
+                i -= 1
+                self.t[i] = t0
+            if i:
+                self.t[:self.n - i] = self.t[i:self.n]
+                self.v[:self.n - i] = self.v[i:self.n]
+                self.n -= i
+
+    def drop_after(self, t1):
+        with self.lock:
+            self.n = int(np.searchsorted(self.t[:self.n], t1, side="right"))
 
 
 class Connector(QtCore.QObject):
@@ -464,6 +499,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self.plots, self.curves, self.vlines = [], [], []
         self._lane_rows, self._lane_shown, self._xref = [], [], None
         self.dpins, self.dcurves, self.dbufs, self.dplots = [], [], {}, []
+        self._cur_lines, self._cur_pos, self._cur_sync = [], [0.0, 0.0], False
+        self._trig_lines, self._level_line = [], None
+        self._fft_plots, self._follow_before_fft = set(), None
+        self._trig, self._armed, self._trig_time, self._trig_end = None, False, None, None
         self._dig_state = {}
         self._dig_pending = []  # (t, pin, arvo) digitaali-CSV:hen
         self._dig_lock = threading.Lock()
@@ -552,6 +591,39 @@ class MainWindow(QtWidgets.QMainWindow):
         f.addRow(tr("folder"), row)
         lay.addWidget(g)
 
+        g = self._section("trigger")
+        f = QtWidgets.QFormLayout(g.body)
+        g.body.setToolTip(tr("trig_tip"))
+        self.trig_src = QtWidgets.QComboBox()
+        self.trig_src.addItem(tr("trig_off"), "")
+        for ch in range(ANALOG_COUNT):
+            self.trig_src.addItem(f"A{ch}", f"A{ch}")
+        for pin in DIGITAL_PINS:
+            self.trig_src.addItem(f"D{pin}", f"D{pin}")
+        f.addRow(tr("trig_source"), self.trig_src)
+        self.trig_edge = QtWidgets.QComboBox()
+        self.trig_edge.addItem(tr("trig_rising"), "rise")
+        self.trig_edge.addItem(tr("trig_falling"), "fall")
+        f.addRow(tr("trig_edge"), self.trig_edge)
+        self.trig_level = QtWidgets.QDoubleSpinBox(decimals=3, minimum=-1000, maximum=1000, value=5,
+                                                   singleStep=0.1, suffix=" V")
+        f.addRow(tr("trig_level"), self.trig_level)
+        self.trig_pre = QtWidgets.QDoubleSpinBox(decimals=3, minimum=0, maximum=3600, value=1,
+                                                 singleStep=0.1, suffix=" s")
+        self.trig_pre.setToolTip(tr("trig_pre_tip"))
+        f.addRow(tr("trig_pre"), self.trig_pre)
+        self.trig_post = QtWidgets.QDoubleSpinBox(decimals=3, minimum=0, maximum=86400, value=0,
+                                                  singleStep=0.1, suffix=" s")
+        self.trig_post.setSpecialValueText(tr("trig_post_off"))
+        self.trig_post.setToolTip(tr("trig_post_tip"))
+        f.addRow(tr("trig_post"), self.trig_post)
+        self.trig_lbl = QtWidgets.QLabel()
+        self.trig_lbl.setWordWrap(True)
+        f.addRow(self.trig_lbl)
+        self.trig_src.currentIndexChanged.connect(self._update_trig_ui)
+        self.trig_level.valueChanged.connect(self._update_level_line)
+        lay.addWidget(g)
+
         self.start_btn = QtWidgets.QPushButton(tr("start"))
         self.start_btn.setMinimumHeight(36)
         self.start_btn.clicked.connect(self._toggle)
@@ -592,6 +664,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self.lang_cb.currentIndexChanged.connect(self._change_language)
         f.addRow(tr("language"), self.lang_cb)
         lay.addWidget(g)
+
+        g = self._section("cursors")
+        v = QtWidgets.QVBoxLayout(g.body)
+        self.cursor_cb = QtWidgets.QCheckBox(tr("cursors_on"))
+        self.cursor_cb.setToolTip(tr("cursors_tip"))
+        self.cursor_cb.toggled.connect(self._toggle_cursors)
+        v.addWidget(self.cursor_cb)
+        self.cursor_lbl = QtWidgets.QLabel()
+        self.cursor_lbl.setTextFormat(QtCore.Qt.RichText)
+        self.cursor_lbl.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
+        self.cursor_lbl.setTextInteractionFlags(QtCore.Qt.TextSelectableByMouse)
+        v.addWidget(self.cursor_lbl)
+        lay.addWidget(g)
         lay.addStretch()
 
         scroll = QtWidgets.QScrollArea(widgetResizable=True)
@@ -618,7 +703,8 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self._settings_widgets = [self.port_cb, refresh, self.interval_sb,
                                   self.r1_le, self.r2_le, self.save_cb, self.dir_le, browse,
-                                  self.lang_cb]
+                                  self.lang_cb, self.trig_src, self.trig_edge, self.trig_level,
+                                  self.trig_pre, self.trig_post]
         self._fill_ports()
         self._update_ratio()
 
@@ -759,6 +845,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.window_cb.setCurrentIndex(int(s.value("window_idx", self.window_cb.currentIndex())))
         self.follow_cb.setChecked(True)
         self.yauto_cb.setChecked(s.value("y_auto", "false") in (True, "true"))
+        self.trig_src.setCurrentIndex(max(self.trig_src.findData(str(s.value("trig_src", ""))), 0))
+        self.trig_edge.setCurrentIndex(max(self.trig_edge.findData(str(s.value("trig_edge", "rise"))), 0))
+        self.trig_level.setValue(float(s.value("trig_level", 5)))
+        self.trig_pre.setValue(float(s.value("trig_pre", 1)))
+        self.trig_post.setValue(float(s.value("trig_post", 0)))
+        self._update_trig_ui()
         geom = s.value("geometry")
         if geom is not None:
             self.restoreGeometry(geom)
@@ -798,6 +890,11 @@ class MainWindow(QtWidgets.QMainWindow):
         s.setValue("window_idx", self.window_cb.currentIndex())
         s.setValue("dark", "true" if self.dark_cb.isChecked() else "false")
         s.setValue("y_auto", "true" if self.yauto_cb.isChecked() else "false")
+        s.setValue("trig_src", self.trig_src.currentData() or "")
+        s.setValue("trig_edge", self.trig_edge.currentData())
+        s.setValue("trig_level", self.trig_level.value())
+        s.setValue("trig_pre", self.trig_pre.value())
+        s.setValue("trig_post", self.trig_post.value())
         s.setValue("geometry", self.saveGeometry())
         s.sync()
 
@@ -814,6 +911,15 @@ class MainWindow(QtWidgets.QMainWindow):
         self.pullup_cb.setEnabled(not running)
         self.open_btn.setEnabled(not running)
         self.start_btn.setText(tr("stop") if running else tr("start"))
+        if not running:
+            self._update_trig_ui()
+
+    def _update_trig_ui(self, *_):
+        src = self.trig_src.currentData() or ""
+        on = bool(src) and not self.recording
+        for w in (self.trig_edge, self.trig_pre, self.trig_post):
+            w.setEnabled(on)
+        self.trig_level.setEnabled(on and src.startswith("A"))
 
     def _error(self, msg):
         QtWidgets.QMessageBox.warning(self, tr("error"), msg)
@@ -863,9 +969,144 @@ class MainWindow(QtWidgets.QMainWindow):
             self.dcurves.append(curve)
             self.dplots.append(p)
             self.vlines.append(vline)
+        self._add_overlays()
+        self._setup_fft()
         self._xref = self.plots[0] if self.plots else None
         self._apply_visibility()
         self._apply_y()
+
+    def _setup_fft(self):
+        """pyqtgraph:n Plot Options → FFT: kaista irti aika-akselista ja seurannasta niin kauan kuin FFT on päällä."""
+        self._fft_plots, self._follow_before_fft = set(), None
+        for p in self.plots:
+            p.ctrl.fftCheck.toggled.connect(lambda on, p=p: self._fft_toggled(p, on))
+
+    def _fft_toggled(self, p, on):
+        if on:
+            if not self._fft_plots:  # ensimmäinen FFT-kaista: muista seuranta ja pysäytä se
+                self._follow_before_fft = self.follow_cb.isChecked()
+                self.follow_cb.setChecked(False)
+            self._fft_plots.add(p)
+            p.setXLink(None)
+            axis = pg.AxisItem("bottom")
+            axis.setLabel(units="Hz")
+            p.setAxisItems({"bottom": axis})
+            p.enableAutoRange(x=True)
+        else:
+            self._fft_plots.discard(p)
+            p.setAxisItems({"bottom": pg.DateAxisItem()})
+            if not self._fft_plots and self._follow_before_fft is not None:
+                self.follow_cb.setChecked(self._follow_before_fft)  # takaisin alkuperäiseen tilaan
+                self._follow_before_fft = None
+        self._apply_visibility()
+
+    def _add_overlays(self):
+        """Kursorit C1/C2, liipaisuhetki ja liipaisutaso jokaiseen kaistaan."""
+        self._cur_lines, self._trig_lines, self._level_line = [], [], None
+        for p in self.plots:
+            pair = []
+            for k, color in enumerate(CURSOR_COLORS):
+                ln = pg.InfiniteLine(pos=self._cur_pos[k], angle=90, movable=True,
+                                     pen=pg.mkPen(color, width=1), hoverPen=pg.mkPen(color, width=3))
+                ln.cursor_index = k
+                ln.sigPositionChanged.connect(self._cursor_moved)
+                ln.sigDragged.connect(lambda *_: self.follow_cb.setChecked(False))
+                ln.setVisible(self.cursor_cb.isChecked())
+                p.addItem(ln, ignoreBounds=True)
+                pair.append(ln)
+            self._cur_lines.append(pair)
+            tl = pg.InfiniteLine(angle=90, movable=False,
+                                 pen=pg.mkPen(TRIGGER_COLOR, width=1, style=QtCore.Qt.DashLine))
+            tl.setVisible(False)
+            p.addItem(tl, ignoreBounds=True)
+            self._trig_lines.append(tl)
+        tg = self._trig
+        if tg and tg["kind"] == "A" and tg["col"] < len(self.curves):
+            ln = pg.InfiniteLine(pos=tg["level"], angle=0, movable=False,
+                                 pen=pg.mkPen(TRIGGER_COLOR, width=1, style=QtCore.Qt.DashLine))
+            self.plots[tg["col"]].addItem(ln, ignoreBounds=True)
+            self._level_line = ln
+
+    def _update_level_line(self, *_):
+        if self._level_line is not None and not self.recording:
+            self._level_line.setValue(self.trig_level.value())
+
+    # ---------- kursorit ----------
+    def _toggle_cursors(self, on):
+        if on and self._xref is not None:
+            self.follow_cb.setChecked(False)  # näkymä paikalleen, muuten kursorit valuvat pois
+            x0, x1 = self._xref.vb.viewRange()[0]
+            span = self._time_span()
+            if span and span[0] < x1 and span[1] > x0:  # näkyvän datan kohdalle
+                x0, x1 = max(x0, span[0]), min(x1, span[1])
+            self._set_cursors([x0 + (x1 - x0) / 3, x0 + 2 * (x1 - x0) / 3])
+        for pair in self._cur_lines:
+            for ln in pair:
+                ln.setVisible(on)
+        self._update_cursor_table()
+
+    def _set_cursors(self, pos):
+        self._cur_pos = list(pos)
+        self._cur_sync = True
+        for pair in self._cur_lines:
+            for k, ln in enumerate(pair):
+                ln.setValue(self._cur_pos[k])
+        self._cur_sync = False
+
+    def _cursor_moved(self, line):
+        if self._cur_sync:
+            return
+        k = line.cursor_index
+        self._cur_pos[k] = line.value()
+        self._cur_sync = True
+        for pair in self._cur_lines:
+            if pair[k] is not line:
+                pair[k].setValue(self._cur_pos[k])
+        self._cur_sync = False
+        self._update_cursor_table()
+
+    def _values_at(self, x):
+        """Kaistojen arvot hetkellä x: analogi lähin näyte, digitaali voimassa oleva tila."""
+        out = {}
+        if self.buf and self.names:
+            t, v = self.buf.view()
+            if len(t) and t[0] <= x <= t[-1]:
+                i = int(np.clip(np.searchsorted(t, x), 0, len(t) - 1))
+                if i > 0 and abs(t[i - 1] - x) < abs(t[i] - x):
+                    i -= 1
+                out.update({n: float(v[i, k]) for k, n in enumerate(self.names)})
+        for pin in self.dpins:
+            t, v = self.dbufs[pin].view()
+            i = int(np.searchsorted(t, x, side="right")) - 1
+            if i >= 0:
+                out[f"D{pin}"] = int(v[i, 0])
+        return out
+
+    def _update_cursor_table(self):
+        if not (self.cursor_cb.isChecked() and self.plots):
+            self.cursor_lbl.setText("")
+            return
+        x1, x2 = self._cur_pos
+        d = x2 - x1
+        c1, c2 = (f"<span style='color:{c}'><b>C{k + 1}</b></span>" for k, c in enumerate(CURSOR_COLORS))
+        head = [f"{c1} {fmt_clock(x1)}", f"{c2} {fmt_clock(x2)}",
+                f"<b>Δt</b> {fmt_dt(d)}" + (f" &nbsp;(1/Δt {1 / abs(d):.4g} Hz)" if d else "")]
+        a, b = self._values_at(x1), self._values_at(x2)
+        lanes = [(n, channel_color(c).name(), True) for n, c in zip(self.names, self._color_idx)]
+        lanes += [(f"D{pin}", DIGITAL_COLOR, False) for pin in self.dpins]
+        td = "<td align='right'>&nbsp;{}</td>"
+        rows = [f"<tr><td></td>{td.format(c1)}{td.format(c2)}{td.format('<b>Δ</b>')}</tr>"]
+        for (name, color, analog), shown in zip(lanes, self._lane_shown):
+            if not shown:
+                continue
+            va, vb = a.get(name), b.get(name)
+            fa = "–" if va is None else (f"{va:.3f}" if analog else str(va))
+            fb = "–" if vb is None else (f"{vb:.3f}" if analog else str(vb))
+            fd = f"{vb - va:+.3f}" if analog and va is not None and vb is not None else ""
+            rows.append(f"<tr><td style='color:{color}'><b>{name}</b></td>"
+                        f"{td.format(fa)}{td.format(fb)}{td.format(fd)}</tr>")
+        self.cursor_lbl.setText("<br>".join(head) + "<table cellspacing='0' cellpadding='1'>"
+                                + "".join(rows) + "</table>")
 
     def _apply_visibility(self, *_):
         """Näyttää vain kaistat, joiden Näytä-valinta on päällä. Ei vaikuta tallennukseen."""
@@ -874,8 +1115,10 @@ class MainWindow(QtWidgets.QMainWindow):
         vis = [r is None or r.show.isChecked() for r in self._lane_rows]
         self._lane_shown = vis
         shown = [p for p, v in zip(self.plots, vis) if v]
-        ref = shown[0] if shown else self.plots[0]
-        x_range = self._xref.vb.viewRange()[0] if self._xref is not None else None
+        timed = [p for p in shown if p not in self._fft_plots]  # FFT-kaistoilla taajuusakseli
+        ref = timed[0] if timed else self.plots[0]
+        x_range = (self._xref.vb.viewRange()[0]
+                   if self._xref is not None and self._xref not in self._fft_plots else None)
         # piilotetut pois asettelusta kokonaan, näkyvät uudelleen riveille 0..n
         self.glw.clear()
         for row, p in enumerate(shown):
@@ -887,12 +1130,13 @@ class MainWindow(QtWidgets.QMainWindow):
             self.glw.addItem(spacer, row=len(shown), col=0)
         for p in self.plots:
             p.setXLink(None)
-            p.getAxis("bottom").setStyle(showValues=bool(shown) and p is shown[-1])
+            p.getAxis("bottom").setStyle(
+                showValues=p in self._fft_plots or (bool(timed) and p is timed[-1]))
             if p in self.dplots:  # alimmalle kaistalle tilaa aika-akselille
-                h = DIGITAL_LANE_H + (25 if shown and p is shown[-1] else 0)
+                h = DIGITAL_LANE_H + (25 if p in self._fft_plots or (timed and p is timed[-1]) else 0)
                 p.setMinimumHeight(h)
                 p.setMaximumHeight(h)
-        for p in shown:  # x-linkitys näkyvään kaistaan: piilotetun geometria ei kelpaa
+        for p in timed:  # x-linkitys näkyvään kaistaan: piilotetun geometria ei kelpaa
             if p is not ref:
                 p.setXLink(ref)
         self._xref = ref
@@ -900,6 +1144,7 @@ class MainWindow(QtWidgets.QMainWindow):
             ref.setXRange(*x_range, padding=0)
         # asettelu voi kutistaa keskialueen sisällön kokoiseksi: takaisin koko näkymän kokoon
         self.glw.ci.setGeometry(self.glw.range)
+        self._update_cursor_table()
 
     def _apply_y(self, *_):
         for p, fs in zip(self.plots, self.fullscales):
@@ -1042,9 +1287,10 @@ class MainWindow(QtWidgets.QMainWindow):
                         continue
                     self._dig_state[pin] = value
                     if self.recording and pin in self.dbufs:
-                        self.dbufs[pin].append(t, value)
-                        with self._dig_lock:
-                            self._dig_pending.append((t, pin, value))
+                        with self._dig_lock:  # sama lukko kuin liipaisun rajauksessa
+                            self.dbufs[pin].append(t, value)
+                            if not self._armed:
+                                self._dig_pending.append((t, pin, value))
             # analogit: yksi kehys tallennusväliä kohden
             if self.recording and t >= self._next_keep:
                 self._next_keep += self._keep_s
@@ -1085,6 +1331,19 @@ class MainWindow(QtWidgets.QMainWindow):
         dsel = [pin for pin, r in self.dig_rows.items() if r.cb.isChecked()]
         if not sel and not dsel:
             return self._error(tr("no_channels"))
+        src = self.trig_src.currentData() or ""
+        self._trig = None
+        if src:
+            num = int(src[1:])
+            if num not in (sel if src[0] == "A" else dsel):
+                return self._error(tr("trig_not_recorded", ch=src))
+            self._trig = {"src": src, "kind": src[0], "num": num,
+                          "col": sel.index(num) if src[0] == "A" else None,
+                          "rise": self.trig_edge.currentData() == "rise",
+                          "level": self.trig_level.value(), "pre": self.trig_pre.value(),
+                          "post": self.trig_post.value()}
+        self._armed = self._trig is not None
+        self._trig_time = self._trig_end = None
         self._save_settings()
 
         self.chans = sel
@@ -1099,23 +1358,38 @@ class MainWindow(QtWidgets.QMainWindow):
         self.follow_cb.setChecked(True)
         self.setWindowTitle("Voltage Tracer for Arduino")
 
-        if self.save_cb.isChecked():
+        self._csv_args = (vref, sel)
+        if self.save_cb.isChecked() and not self._armed:  # liipaisulla CSV avataan liipaisuhetkellä
             try:
                 self._open_csv(vref, sel)
             except OSError as e:
                 return self._error(tr("csv_failed", e=e))
         t0 = time.time()
+        self._trig_scan_t = t0
         with self._dig_lock:
             self._dig_pending = []
             for pin in dsel:  # lähtötila kaistan alkuun
                 if self._dig_state.get(pin) is not None:
                     self.dbufs[pin].append(t0, self._dig_state[pin])
-                    self._dig_pending.append((t0, pin, self._dig_state[pin]))
+                    if not self._armed:
+                        self._dig_pending.append((t0, pin, self._dig_state[pin]))
+        self.trig_lbl.setText(tr("trig_waiting") if self._armed else "")
+        self.trig_lbl.setStyleSheet("color: #ff9800;" if self._armed else "")
         self.recording = True
         self._set_running(True)
 
     def _stop(self):
+        if self._armed:
+            self.trig_lbl.setText(tr("trig_none"))
+            self.trig_lbl.setStyleSheet("")
+        self._armed = False
         self.recording = False
+        if self._trig_end is not None:  # kesto liipaisun jälkeen: rajaa loppu tarkasti
+            with self._dig_lock:
+                if self.buf:
+                    self.buf.drop_after(self._trig_end)
+                for b in self.dbufs.values():
+                    b.drop_after(self._trig_end)
         self._write_csv()
         if self.csv_file:
             self.csv_file.close()
@@ -1134,7 +1408,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.csv_file = open(path, "w", newline="", encoding="utf-8")
         self.csv_file.write(f"# vref={vref} r1={self.r1_le.text() or '-'} "
                             f"r2={self.r2_le.text() or '-'} ratio={self._ratio_value:.6g} "
-                            f"interval_ms={self.interval_sb.value():g}\n")
+                            f"interval_ms={self.interval_sb.value():g}{self._trig_header()}\n")
         self.csv_writer = csv.writer(self.csv_file)
         self.csv_writer.writerow(["time_unix", "local_time", *[f"{n}_V" for n in self.names]])
         self.csv_written = 0
@@ -1146,10 +1420,21 @@ class MainWindow(QtWidgets.QMainWindow):
             self.dcsv_writer.writerow(["time_unix", "local_time", "pin", "value"])
         self.statusBar().showMessage(tr("saving", path=path), 10000)
 
+    def _trig_header(self):
+        tg = self._trig
+        if not tg or self._trig_time is None:
+            return ""
+        level = f" level_V={tg['level']:g}" if tg["kind"] == "A" else ""
+        return (f" trigger={tg['src']} edge={'rising' if tg['rise'] else 'falling'}{level}"
+                f" trigger_time={self._trig_time:.6f} pre_s={tg['pre']:g} post_s={tg['post']:g}")
+
     def _write_csv(self):
+        end = self._trig_end
         if self.dcsv_writer:
             with self._dig_lock:
                 events, self._dig_pending = self._dig_pending, []
+            if end is not None:
+                events = [e for e in events if e[0] <= end]
             for ti, pin, value in events:
                 stamp = dt.datetime.fromtimestamp(ti).isoformat(sep=" ", timespec="microseconds")
                 self.dcsv_writer.writerow([f"{ti:.6f}", stamp, f"D{pin}", value])
@@ -1158,12 +1443,13 @@ class MainWindow(QtWidgets.QMainWindow):
         if not (self.csv_writer and self.buf):
             return
         t, v = self.buf.view()
-        if len(t) <= self.csv_written:
+        n = len(t) if end is None else int(np.searchsorted(t, end, side="right"))
+        if n <= self.csv_written:
             return
-        for ti, row in zip(t[self.csv_written:], v[self.csv_written:]):
+        for ti, row in zip(t[self.csv_written:n], v[self.csv_written:n]):
             stamp = dt.datetime.fromtimestamp(ti).isoformat(sep=" ", timespec="microseconds")
             self.csv_writer.writerow([f"{ti:.6f}", stamp, *(f"{x:.4f}" for x in row)])
-        self.csv_written = len(t)
+        self.csv_written = n
         self.csv_file.flush()
 
     def _load_csv(self):
@@ -1171,6 +1457,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self, tr("open_dlg"), self.dir_le.text(), "CSV (*.csv)")
         if not path:
             return
+        self._trig, self._trig_time = None, None
         if path.endswith("_digital.csv"):  # avattiin digitaalitiedosto: käytä sen paria
             path = path[:-len("_digital.csv")] + ".csv"
         dpath = Path(path).with_name(Path(path).stem + "_digital.csv")
@@ -1266,12 +1553,80 @@ class MainWindow(QtWidgets.QMainWindow):
         for pin, c in zip(self.dpins, self.dcurves):
             dtimes, dvals = self.dbufs[pin].view()
             c.setData(*step_xy(dtimes, dvals[:, 0], t_end))
+        if self.cursor_cb.isChecked():
+            self._update_cursor_table()
         if not self.recording:
+            return
+        if self._armed:
+            self._check_trigger()
+        if self._trig_end is not None and time.time() > self._trig_end + 0.3:
+            self._stop()  # kesto liipaisun jälkeen täynnä (0,3 s varaa USB-viiveelle)
             return
         self._write_csv()
         if self.follow_cb.isChecked():
             w = self.window_cb.currentData()
             self._xref.setXRange(t_end - w, t_end, padding=0)
+
+    # ---------- liipaisu ----------
+    def _check_trigger(self):
+        """Etsii liipaisuehtoa uudesta datasta. Ennen liipaisua pidetään vain esiliipaisun verran dataa."""
+        tg = self._trig
+        hit = None
+        if tg["kind"] == "A":
+            t, v = self.buf.view()
+            i0 = max(int(np.searchsorted(t, self._trig_scan_t)) - 1, 0)
+            seg = v[i0:, tg["col"]]
+            if len(seg) >= 2:
+                a, b, level = seg[:-1], seg[1:], tg["level"]
+                cross = (a < level) & (b >= level) if tg["rise"] else (a > level) & (b <= level)
+                j = np.flatnonzero(cross)
+                if len(j):
+                    hit = float(t[i0 + 1 + j[0]])
+                self._trig_scan_t = float(t[-1])
+        else:
+            t, v = self.dbufs[tg["num"]].view()
+            i0 = int(np.searchsorted(t, self._trig_scan_t, side="right"))
+            j = np.flatnonzero(v[i0:, 0] == (1 if tg["rise"] else 0))
+            if len(j):
+                hit = float(t[i0 + j[0]])
+            if len(t):
+                self._trig_scan_t = max(self._trig_scan_t, float(t[-1]))
+        if hit is None:
+            cut = time.time() - tg["pre"] - 0.5
+            with self._dig_lock:
+                if self.buf:
+                    self.buf.drop_before(cut)
+                for b in self.dbufs.values():
+                    b.drop_before(cut, keep_state=True)
+            return
+        self._fire_trigger(hit)
+
+    def _fire_trigger(self, t_hit):
+        tg = self._trig
+        cut = t_hit - tg["pre"]
+        with self._dig_lock:
+            if self.buf:
+                self.buf.drop_before(cut)
+            events = []
+            for pin, b in self.dbufs.items():
+                b.drop_before(cut, keep_state=True)
+                bt, bv = b.view()
+                events += [(float(ti), pin, int(x)) for ti, x in zip(bt, bv[:, 0])]
+            self._dig_pending = sorted(events)
+            self._armed = False
+        self._trig_time = t_hit
+        self._trig_end = t_hit + tg["post"] if tg["post"] > 0 else None
+        for ln in self._trig_lines:
+            ln.setValue(t_hit)
+            ln.setVisible(True)
+        self.trig_lbl.setText(tr("trig_fired", time=fmt_clock(t_hit)))
+        self.trig_lbl.setStyleSheet("color: #66bb6a;")
+        if self.save_cb.isChecked():
+            try:
+                self._open_csv(*self._csv_args)
+            except OSError as e:
+                self._stop()
+                return self._error(tr("csv_failed", e=e))
 
     def closeEvent(self, e):
         self._closing = True

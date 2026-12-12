@@ -63,6 +63,12 @@
     "no_data": "Arduinolta ee oo kuulunu mittään {s:.0f} s. Nukkuuko se?",
     "rec": "Talteen",
     "show": "Kahtele",
-    "show_tip": "Näyttää tai piilottaa kaistan. Saap vaihtoo kesken tallennuksenkii, eikä se tallennukseen vaekuta. Sama kuin ois silimät kiinni: maailma pyörii silti."
+    "show_tip": "Näyttää tai piilottaa kaistan. Saap vaihtoo kesken tallennuksenkii, eikä se tallennukseen vaekuta. Sama kuin ois silimät kiinni: maailma pyörii silti.",
+    "trigger": "Liipaisu",
+    "trig_waiting": "Ootellaan liipaisua… kyllä se siitä, kerkiää sitä ennen kahvitkii keittää.",
+    "trig_fired": "Nyt pamahti! {time}",
+    "trig_none": "Ei pamahtanna – mittää ei tallennettu. Mutta ootettiin hyvässä seurassa.",
+    "cursors": "Kursorit",
+    "cursors_on": "Kursorit näkyviin, nii voep mitata"
   }
 }

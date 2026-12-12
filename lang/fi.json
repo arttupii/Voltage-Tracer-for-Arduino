@@ -68,6 +68,26 @@
     "rec": "Tall.",
     "rec_tip": "Tallennetaan ja piirretään. Valitaan ennen Startia.",
     "show": "Näytä",
-    "show_tip": "Näyttää tai piilottaa kaistan. Voi vaihtaa myös tallennuksen aikana; ei vaikuta tallennukseen."
+    "show_tip": "Näyttää tai piilottaa kaistan. Voi vaihtaa myös tallennuksen aikana; ei vaikuta tallennukseen.",
+    "trigger": "Liipaisu",
+    "trig_tip": "Start virittää liipaisun: tallennus alkaa vasta, kun lähde ylittää tai alittaa tason (digitaali: vaihtaa tilaa). Ennen liipaisua pidetään vain esiliipaisun verran dataa.",
+    "trig_source": "Lähde",
+    "trig_off": "Ei liipaisua",
+    "trig_edge": "Reuna",
+    "trig_rising": "Nouseva ↑",
+    "trig_falling": "Laskeva ↓",
+    "trig_level": "Taso",
+    "trig_pre": "Ennen",
+    "trig_pre_tip": "Kuinka paljon dataa tallennetaan liipaisua edeltävältä ajalta.",
+    "trig_post": "Jälkeen",
+    "trig_post_tip": "Tallennuksen kesto liipaisun jälkeen. Tallennus pysähtyy itsestään. 0 = jatkuu, kunnes painetaan Pysäytä.",
+    "trig_post_off": "kunnes pysäytetään",
+    "trig_waiting": "Odottaa liipaisua…",
+    "trig_fired": "Liipaistu {time}",
+    "trig_none": "Ei liipaistu – mitään ei tallennettu.",
+    "trig_not_recorded": "Liipaisun lähde {ch} ei ole tallennettavien kanavien joukossa (Tall.).",
+    "cursors": "Kursorit",
+    "cursors_on": "Näytä kursorit",
+    "cursors_tip": "Kaksi siirrettävää pystyviivaa (C1, C2): kanavien arvot kummassakin kohdassa ja niiden erotus. Raahaa viivaa hiirellä."
   }
 }

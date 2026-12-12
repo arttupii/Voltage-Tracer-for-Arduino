@@ -68,6 +68,26 @@
     "rec": "Rec",
     "rec_tip": "Recorded and plotted. Chosen before Start.",
     "show": "Show",
-    "show_tip": "Shows or hides the lane. Can be changed during recording; does not affect what is recorded."
+    "show_tip": "Shows or hides the lane. Can be changed during recording; does not affect what is recorded.",
+    "trigger": "Trigger",
+    "trig_tip": "Start arms the trigger: recording begins only when the source crosses the level (digital: changes state). Before the trigger only the pre-trigger amount of data is kept.",
+    "trig_source": "Source",
+    "trig_off": "No trigger",
+    "trig_edge": "Edge",
+    "trig_rising": "Rising ↑",
+    "trig_falling": "Falling ↓",
+    "trig_level": "Level",
+    "trig_pre": "Before",
+    "trig_pre_tip": "How much data before the trigger is saved.",
+    "trig_post": "After",
+    "trig_post_tip": "Recording length after the trigger; recording stops by itself. 0 = runs until Stop.",
+    "trig_post_off": "until stopped",
+    "trig_waiting": "Waiting for trigger…",
+    "trig_fired": "Triggered {time}",
+    "trig_none": "Not triggered – nothing was saved.",
+    "trig_not_recorded": "Trigger source {ch} is not among the recorded channels (Rec).",
+    "cursors": "Cursors",
+    "cursors_on": "Show cursors",
+    "cursors_tip": "Two movable vertical lines (C1, C2): channel values at both and their difference. Drag a line with the mouse."
   }
 }

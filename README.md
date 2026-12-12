@@ -11,11 +11,14 @@ The earlier UNO R3 version is kept in the branch [`uno-r3`](../../tree/uno-r3) b
 - Connects automatically and shows live voltages of all inputs even when not recording
 - Simulation mode (*Port → Simulation*) streams generated analog and digital signals, for trying out the UI without an Arduino
 - Records all (or selected) analog inputs A0–A5, 14-bit
+- Per input: *Rec* chooses what is recorded, *Show* hides or shows the lane – also while recording, without affecting what is saved
 - Digital inputs D2–D9 as 0/1 lanes under the voltage plots (state changes only, optional internal pull-ups)
 - Divider ratio `(R1 + R2) / R2` is calculated from the resistor values (`100k`, `4k7`, `1M`…) and the resulting input range and resolution (one ADC step) are shown
 - Stacked per-channel plots on a shared, zoomable time axis (pyqtgraph, peak downsampling – fast with hours of data)
 - Follow mode with a 1 s … 7 day window, or full-history view
 - Cursor readout of all channels at the mouse position
+- Two draggable cursors (C1, C2): time of each, Δt and 1/Δt, and every visible channel's value at both with the difference
+- Trigger: rising or falling edge of an analog input (at a set level) or a digital input. *Start* arms it; recording keeps the chosen pre-trigger time before the edge and can stop by itself after a set time. The trigger moment is marked in the plots
 - Continuous CSV logging (flushed while running) and reopening of saved logs
 - ADC saturation indicator
 - Plot screenshot to PNG (output folder) and clipboard – button under *View* or Ctrl+Shift+S
@@ -144,6 +147,8 @@ Voltages:
 time_unix,local_time,A0_V,A1_V
 1797069779.588412,2026-12-12 12:02:59.588412,2.5000,4.1830
 ```
+
+With a trigger the first line also has `trigger=A4 edge=rising level_V=30 trigger_time=… pre_s=0.5 post_s=1.5`.
 
 Digital inputs go to a second file next to it, `…_digital.csv`, one row per state change (plus the initial state at start):
 

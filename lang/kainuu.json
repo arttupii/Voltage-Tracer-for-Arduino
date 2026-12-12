@@ -63,6 +63,12 @@
     "no_data": "Arduinolta ei oo kuulunu mitään {s:.0f} s. Ei se oo rikki, se vaan miettii. Täälä mietitään ennen ku puhutaan.",
     "rec": "Talteen",
     "show": "Kahto",
-    "show_tip": "Näyttää tai piilottaa kaistan. Saa vaihtaa kesken tallennuksenki, talteen mänöö silti kaikki. Niinku kaamoksessa: ei näy, mutta on siellä."
+    "show_tip": "Näyttää tai piilottaa kaistan. Saa vaihtaa kesken tallennuksenki, talteen mänöö silti kaikki. Niinku kaamoksessa: ei näy, mutta on siellä.",
+    "trigger": "Liipaisu",
+    "trig_waiting": "Ootellaan liipaisua… niinku kevättä, kyllä se joskus tulee.",
+    "trig_fired": "Nyt laukes! {time}",
+    "trig_none": "Ei laukeemista – mitään ei pantu talteen. Hiljasta ku metässä marraskuussa.",
+    "cursors": "Kursorit",
+    "cursors_on": "Kursorit näkyviin"
   }
 }

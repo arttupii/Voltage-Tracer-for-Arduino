@@ -68,6 +68,26 @@
     "rec": "Spara",
     "rec_tip": "Sparas och ritas. Väljs före Start.",
     "show": "Visa",
-    "show_tip": "Visar eller döljer grafen. Kan ändras under inspelningen; påverkar inte vad som sparas."
+    "show_tip": "Visar eller döljer grafen. Kan ändras under inspelningen; påverkar inte vad som sparas.",
+    "trigger": "Trigger",
+    "trig_tip": "Start armerar triggern: inspelningen börjar först när källan passerar nivån (digital: byter tillstånd). Före triggern behålls bara förtriggerdata.",
+    "trig_source": "Källa",
+    "trig_off": "Ingen trigger",
+    "trig_edge": "Flank",
+    "trig_rising": "Stigande ↑",
+    "trig_falling": "Fallande ↓",
+    "trig_level": "Nivå",
+    "trig_pre": "Före",
+    "trig_pre_tip": "Hur mycket data före triggern som sparas.",
+    "trig_post": "Efter",
+    "trig_post_tip": "Inspelningens längd efter triggern; inspelningen stoppar av sig själv. 0 = pågår tills Stoppa.",
+    "trig_post_off": "tills stopp",
+    "trig_waiting": "Väntar på trigger…",
+    "trig_fired": "Triggad {time}",
+    "trig_none": "Ingen trigger – inget sparades.",
+    "trig_not_recorded": "Triggerkällan {ch} finns inte bland kanalerna som spelas in (Spara).",
+    "cursors": "Markörer",
+    "cursors_on": "Visa markörer",
+    "cursors_tip": "Två flyttbara lodräta linjer (C1, C2): kanalvärden vid båda och skillnaden. Dra en linje med musen."
   }
 }
