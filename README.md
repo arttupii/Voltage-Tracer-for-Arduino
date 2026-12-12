@@ -70,9 +70,10 @@ Mouse wheel zooms time, drag pans, right-click opens the view menu.
   The app keeps one frame per sample interval and shows the resulting CSV and RAM growth per hour next to it
   (e.g. 20 ms / 6 channels ≈ 17 MB CSV and 6 MB RAM, 1 ms ≈ 335 MB and 115 MB per hour).
 - Timestamps come from the Arduino's `micros()` (4 µs) and are mapped to the PC clock (minimum-delay tracking, follows the resonator drift), so USB latency does not show in the data.
-- Digital inputs are read on every firmware loop pass (the ADC runs without blocking), so edges are caught within ~5–10 µs
-  and sent right away. With fast toggling the edge packets take the place of
-  regular frames (at 1 Mbaud there is plenty of room). Good for relays, enables, buttons and handshakes – not for decoding UART/I²C/SPI.
+- D2–D9 use pin change interrupts: every change is timestamped with `micros()` (4 µs) in the interrupt and sent in its own
+  packet before the next regular frame (up to 16 changes are queued while a packet is going out). Pulses shorter than the
+  interrupt latency (a few µs) can be missed. Good for servo PWM, IR remotes, slow UART (≤ 2400 baud) and handshakes – not for
+  I²C/SPI.
 
 ## Protocol
 
@@ -84,8 +85,9 @@ After reset the board runs at **115200 baud**, prints `VoltageTracer 1` and wait
 not a CP2102; a reset always returns to 115200).
 
 While streaming the ADC converts A0–A5 round-robin without blocking, and 19-byte little-endian packets are written back to
-back straight to the UART data register (no transmit interrupt per byte). A digital change gets its own packet with the time it
-was seen (up to 8 changes are queued while a packet is going out):
+back straight to the UART data register (no transmit interrupt per byte). D2–D9 changes are caught by pin change interrupts
+and each gets its own packet with the time of the interrupt (up to 16 queued); regular frames carry the state of the newest
+change already sent:
 
 | Bytes | Field |
 |---|---|

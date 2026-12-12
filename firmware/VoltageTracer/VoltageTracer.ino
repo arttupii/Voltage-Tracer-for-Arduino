@@ -10,8 +10,8 @@
  *
  * The ADC converts A0..A5 round-robin all the time (no blocking) and keeps the
  * latest value of each input in a table. While streaming, 19-byte packets
- * (little-endian) are sent back to back, and a digital change gets its own
- * packet with the time it was seen:
+ * (little-endian) are sent back to back. D2..D9 use pin change interrupts:
+ * every change is timestamped in the interrupt and gets its own packet:
  *   0xAA | micros (4) | A0..A5 (6 x 2) | D2..D9 bits (1) | XOR checksum (1)
  *
  * Packets are written straight to the UART data register (UDR0) from loop(),
@@ -22,9 +22,11 @@
  * connected to the AREF pin.
  */
 
+#include <util/atomic.h>
+
 const unsigned long START_BAUD = 115200;  // always after reset
 const byte ANALOG_COUNT = 6;              // A0..A5
-const byte EDGE_QUEUE = 8;                // digital changes waiting for the UART
+const byte EDGE_QUEUE = 16;               // digital changes waiting for the UART
 
 struct Packet {
   uint8_t  sync;       // 0xAA
@@ -38,21 +40,37 @@ bool streaming = false;
 bool baudPending = false;       // 'B' received, speed character comes next
 uint16_t latest[ANALOG_COUNT];  // newest conversion of each input
 byte adcChannel = 0;
-byte lastDigital;
+byte reportedDigital;            // D2..D9 state of the newest edge packet
 
 // packet being sent through UDR0
 Packet tx = {0xAA};
 byte txPos = sizeof(Packet);    // == sizeof(Packet): nothing to send
 
-// digital changes seen while a packet was going out
-unsigned long edgeTime[EDGE_QUEUE];
-byte edgeState[EDGE_QUEUE];
-byte edgeHead = 0, edgeCount = 0;
+// digital changes from the pin change interrupts, waiting for the UART
+volatile unsigned long edgeTime[EDGE_QUEUE];
+volatile byte edgeState[EDGE_QUEUE];
+volatile byte edgeHead = 0, edgeCount = 0;
+volatile byte isrDigital;        // last state seen by the interrupts
 
 // D2..D7 = PD2..PD7, D8..D9 = PB0..PB1  ->  bits 0..7
-inline byte readDigital() {
+static inline __attribute__((always_inline)) byte readDigital() {
   return (PIND >> 2) | ((PINB & 0x03) << 6);
 }
+
+// Pin change interrupts: D2..D7 = PCINT18..23 (port D), D8..D9 = PCINT0..1 (port B)
+void digitalChanged() {
+  byte d = readDigital();
+  if (d == isrDigital) return;  // other pins of the port, or already back
+  isrDigital = d;
+  if (streaming && edgeCount < EDGE_QUEUE) {
+    byte i = (edgeHead + edgeCount) % EDGE_QUEUE;
+    edgeTime[i] = micros();     // works with interrupts off (handles a pending timer0 overflow)
+    edgeState[i] = d;
+    edgeCount++;
+  }
+}
+ISR(PCINT2_vect) { digitalChanged(); }
+ISR(PCINT0_vect) { digitalChanged(); }
 
 void setPullups(bool on) {
   for (byte pin = 2; pin <= 9; pin++) pinMode(pin, on ? INPUT_PULLUP : INPUT);
@@ -64,7 +82,7 @@ void adcStart(byte ch) {
 }
 
 // one byte to the UART if it is free
-inline void txService() {
+static inline __attribute__((always_inline)) void txService() {
   if (txPos < sizeof(Packet) && (UCSR0A & _BV(UDRE0))) {
     UCSR0A = (UCSR0A & (_BV(U2X0) | _BV(MPCM0))) | _BV(TXC0);  // clear TXC0 (as HardwareSerial does)
     UDR0 = ((byte *)&tx)[txPos++];
@@ -109,57 +127,66 @@ void setup() {
   setPullups(false);
   Serial.begin(START_BAUD);
   printId();
-  lastDigital = readDigital();
+  isrDigital = reportedDigital = readDigital();
+  PCMSK2 = 0xFC;                    // D2..D7
+  PCMSK0 = 0x03;                    // D8..D9
+  PCIFR = _BV(PCIF2) | _BV(PCIF0);  // clear old flags
+  PCICR = _BV(PCIE2) | _BV(PCIE0);
   adcStart(0);
 }
 
 void loop() {
-  txService();
+  // own endless loop: skips the serialEventRun() check that Arduino's main() does between loop() calls
+  for (;;) {
+    txService();
 
-  // ADC: store the finished conversion, start the next input
-  if (!(ADCSRA & _BV(ADSC))) {
-    latest[adcChannel] = ADC;
-    if (++adcChannel >= ANALOG_COUNT) adcChannel = 0;
-    adcStart(adcChannel);
-  }
-
-  if (Serial.available()) {
-    char c = Serial.read();
-    if (baudPending) {
-      baudPending = false;
-      changeBaud(c);
-    } else switch (c) {
-      case 'S': streaming = true; break;
-      case 'X': streaming = false; break;
-      case 'P': setPullups(true); break;
-      case 'p': setPullups(false); break;
-      case 'B': baudPending = true; break;
+    // ADC: store the finished conversion, start the next input
+    if (!(ADCSRA & _BV(ADSC))) {
+      latest[adcChannel] = ADC;
+      if (++adcChannel >= ANALOG_COUNT) adcChannel = 0;
+      adcStart(adcChannel);
     }
-  }
-  if (!streaming) return;
 
-  // digital change: remember when it happened, send as soon as the UART is free
-  byte d = readDigital();
-  if (d != lastDigital) {
-    lastDigital = d;
-    if (edgeCount < EDGE_QUEUE) {
-      byte i = (edgeHead + edgeCount) % EDGE_QUEUE;
-      edgeTime[i] = micros();
-      edgeState[i] = d;
-      edgeCount++;
+    if (Serial.available()) {
+      char c = Serial.read();
+      if (baudPending) {
+        baudPending = false;
+        changeBaud(c);
+      } else switch (c) {
+        case 'S':
+          ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+            edgeCount = 0;
+            isrDigital = reportedDigital = readDigital();
+            streaming = true;
+          }
+          break;
+        case 'X': streaming = false; break;
+        case 'P': setPullups(true); break;
+        case 'p': setPullups(false); break;
+        case 'B': baudPending = true; break;
+      }
     }
-  }
+    if (!streaming) continue;
 
-  txService();
+    txService();
 
-  // next packet: queued edges first, otherwise a regular frame
-  if (txPos >= sizeof(Packet)) {
-    if (edgeCount) {
-      buildPacket(edgeTime[edgeHead], edgeState[edgeHead]);
-      edgeHead = (edgeHead + 1) % EDGE_QUEUE;
-      edgeCount--;
-    } else {
-      buildPacket(micros(), lastDigital);
+    // next packet: queued edges first, otherwise a regular frame.
+    // Regular frames carry the state of the newest edge already sent, so every
+    // change reaches the PC first in its own packet with its own timestamp.
+    if (txPos >= sizeof(Packet)) {
+      unsigned long t;
+      bool edge = false;
+      ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
+        if (edgeCount) {
+          t = edgeTime[edgeHead];
+          reportedDigital = edgeState[edgeHead];
+          edgeHead = (edgeHead + 1) % EDGE_QUEUE;
+          edgeCount--;
+          edge = true;
+        }
+      }
+      buildPacket(edge ? t : micros(), reportedDigital);
     }
+
   }
 }
