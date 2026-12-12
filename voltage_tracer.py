@@ -10,6 +10,7 @@ Hiiri kuvaajassa:  rulla = zoomaa aikaa, vedä = siirrä, oikea nappi = näkymä
 Kursoriviiva näyttää kaikkien kanavien arvot tilarivillä.
 """
 import csv
+import json
 import datetime as dt
 import sys
 import threading
@@ -105,7 +106,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.fullscales = []
         self.csv_file = self.csv_writer = None
         self.csv_written = 0
+        self.settings = QtCore.QSettings()
+        self._ch_cfg = self._read_json("channels", {})
         self._build_ui()
+        self.resize(1400, 850)
+        self._load_settings()
         self.timer = QtCore.QTimer(self)
         self.timer.setInterval(100)
         self.timer.timeout.connect(self._refresh)
@@ -222,6 +227,52 @@ class MainWindow(QtWidgets.QMainWindow):
             self.ch_grid.addWidget(QtWidgets.QLabel(f"<b>{h}</b>"), 0, col)
         n = BOARD_TYPES[self.board_cb.currentText()][1]
         self.ch_rows = [ChannelRow(self.ch_grid, ch + 1, ch) for ch in range(n)]
+        for ch, r in enumerate(self.ch_rows):
+            enabled, ratio = self._ch_cfg.get(str(ch), (True, 1.0))
+            r.cb.setChecked(bool(enabled))
+            r.ratio.setValue(float(ratio))
+
+    # ---------- asetukset ----------
+    def _read_json(self, key, default):
+        try:
+            return json.loads(self.settings.value(key, ""))
+        except (TypeError, ValueError):
+            return default
+
+    def _load_settings(self):
+        s = self.settings
+        board = s.value("board", "")
+        if board in BOARD_TYPES:
+            self.board_cb.setCurrentText(board)  # rakentaa kanavarivit tallennetuilla arvoilla
+        i = self.port_cb.findData(s.value("port", ""))
+        if i >= 0:
+            self.port_cb.setCurrentIndex(i)
+        self.interval_sb.setValue(int(s.value("interval_ms", self.interval_sb.value())))
+        self.vref_cb.setCurrentText(str(s.value("vref", self.vref_cb.currentText())))
+        self.save_cb.setChecked(s.value("save_csv", "true") in (True, "true"))
+        self.dir_le.setText(str(s.value("csv_dir", self.dir_le.text())))
+        self.window_cb.setCurrentIndex(int(s.value("window_idx", self.window_cb.currentIndex())))
+        self.follow_cb.setChecked(True)
+        self.yauto_cb.setChecked(s.value("y_auto", "false") in (True, "true"))
+        geom = s.value("geometry")
+        if geom is not None:
+            self.restoreGeometry(geom)
+
+    def _save_settings(self):
+        for ch, r in enumerate(self.ch_rows):
+            self._ch_cfg[str(ch)] = [r.cb.isChecked(), r.ratio.value()]
+        s = self.settings
+        s.setValue("channels", json.dumps(self._ch_cfg))
+        s.setValue("board", self.board_cb.currentText())
+        s.setValue("port", self.port_cb.currentData() or "")
+        s.setValue("interval_ms", self.interval_sb.value())
+        s.setValue("vref", self.vref_cb.currentText())
+        s.setValue("save_csv", "true" if self.save_cb.isChecked() else "false")
+        s.setValue("csv_dir", self.dir_le.text())
+        s.setValue("window_idx", self.window_cb.currentIndex())
+        s.setValue("y_auto", "true" if self.yauto_cb.isChecked() else "false")
+        s.setValue("geometry", self.saveGeometry())
+        s.sync()
 
     def _browse_dir(self):
         d = QtWidgets.QFileDialog.getExistingDirectory(self, "Tallennuskansio", self.dir_le.text())
@@ -311,6 +362,7 @@ class MainWindow(QtWidgets.QMainWindow):
         sel = [(ch, r.ratio.value()) for ch, r in enumerate(self.ch_rows) if r.cb.isChecked()]
         if not sel:
             return self._error("Valitse vähintään yksi kanava.")
+        self._save_settings()
 
         cls = getattr(pyfirmata2, BOARD_TYPES[self.board_cb.currentText()][0])
         port = self.port_cb.currentData() or cls.AUTODETECT
@@ -447,14 +499,16 @@ class MainWindow(QtWidgets.QMainWindow):
     def closeEvent(self, e):
         if self.board:
             self._stop()
+        self._save_settings()
         super().closeEvent(e)
 
 
 def main():
     pg.setConfigOptions(antialias=False)
     app = QtWidgets.QApplication(sys.argv)
+    app.setOrganizationName("arttupii")
+    app.setApplicationName("VoltageTracer")
     w = MainWindow()
-    w.resize(1400, 850)
     w.show()
     sys.exit(app.exec())
 

@@ -12,6 +12,7 @@ The Arduino runs the stock **StandardFirmata** sketch; all logic is in a Python 
 - Cursor readout of all channels at the mouse position
 - Continuous CSV logging (flushed while running) and reopening of saved logs
 - ADC saturation indicator
+- Settings (port, board, Vref, channels, ratios, CSV folder, view, window size) are remembered between sessions
 
 ## Setup
 
@@ -34,6 +35,8 @@ Mouse wheel zooms time, drag pans, right-click opens the view menu.
   To use the internal 1.1 V or an external AREF, add `analogReference(...)` to StandardFirmata's `setup()` – never feed a voltage into AREF before that.
 - Practical minimum sample interval is ~10 ms for six channels (Firmata at 57600 baud). Timestamps come from the host clock, so expect a few ms of USB jitter.
 - Firmata reports 10-bit values regardless of the board's ADC resolution.
+
+Settings are stored with QSettings: Windows registry `HKCU\Software\arttupii\VoltageTracer`, macOS `~/Library/Preferences/com.arttupii.VoltageTracer.plist`, Linux `~/.config/arttupii/VoltageTracer.conf`.
 
 ## CSV format
 
