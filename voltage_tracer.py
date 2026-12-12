@@ -42,6 +42,8 @@ STRINGS = {
     "not_connected": ("Ei yhteyttä – ⟳ yrittää uudelleen", "Not connected – ⟳ retries"),
     "port": ("Portti", "Port"),
     "auto": ("Automaattinen", "Automatic"),
+    "sim": ("Simulaatio (ei Arduinoa)", "Simulation (no Arduino)"),
+    "sim_connected": ("Simuloitu data", "Simulated data"),
     "interval": ("Näyteväli", "Sample interval"),
     "interval_tip": ("Tallennusväli. Arduino lähettää noin 1300 pakettia sekunnissa;\n"
                      "ohjelma tallentaa niistä yhden tämän välein.",
@@ -268,6 +270,79 @@ class SerialLink(threading.Thread):
             pass
 
 
+SIM_PORT = "SIM"
+
+
+class SimLink(threading.Thread):
+    """Simuloitu Arduino käyttöliittymän testaamiseen: sama rajapinta kuin SerialLinkillä,
+    ~1300 pakettia/s laudan tahdissa."""
+
+    RATE = 1300
+
+    def __init__(self, on_packet):
+        super().__init__(daemon=True)
+        self.on_packet = on_packet
+        self.running = True
+        self.streaming = False
+        self.pullups = False
+        self.bad_packets = 0
+        self.port = SIM_PORT
+        self._rng = np.random.default_rng()
+        self._button_until = 0.0
+
+    def _analog(self, t):
+        two_pi = 2 * np.pi
+        a = (
+            512 + 450 * np.sin(two_pi * 0.5 * t),                         # A0: sini 0,5 Hz
+            512 + 300 * np.sin(two_pi * 2 * t) + self._rng.normal(0, 15),  # A1: sini 2 Hz + kohina
+            1023 * ((t * 0.1) % 1),                                       # A2: saha 10 s
+            900 - 400 * ((t / 120) % 1),                                  # A3: hidas purkautuminen 2 min
+            800 if (t % 1) < 0.5 else 200,                                # A4: kanttiaalto 1 Hz
+            300 + self._rng.normal(0, 4) + (600 if (t % 7) < 0.01 else 0),  # A5: kohina + piikki 7 s välein
+        )
+        return tuple(int(min(1023, max(0, v))) for v in a)
+
+    def _digital(self, t):
+        if self._rng.random() < 0.0002:  # D5: satunnainen "napin painallus"
+            self._button_until = t + 0.15
+        bits = (
+            int(t * 20) % 2,                        # D2: 10 Hz
+            int(t * 2) % 2,                         # D3: 1 Hz
+            (t * 50) % 1 < 0.25,                    # D4: PWM 50 Hz, 25 %
+            t < self._button_until,                 # D5: nappi
+            int(t * 4) & 1, int(t * 4) >> 1 & 1,    # D6, D7: laskuri 4 Hz
+            int(t * 4) >> 2 & 1,                    # D8
+            1 if self.pullups else self._rng.random() < 0.02,  # D9: kytkemätön (kelluu ilman ylösvetoa)
+        )
+        return sum(int(b) << i for i, b in enumerate(bits))
+
+    def run(self):
+        next_t = time.time()
+        try:
+            while self.running:
+                now = time.time()
+                while self.streaming and next_t <= now:
+                    self.on_packet(next_t, self._analog(next_t), self._digital(next_t))
+                    next_t += 1 / self.RATE
+                if not self.streaming:
+                    next_t = now
+                time.sleep(0.005)
+        except Exception:
+            THREAD_ERRORS.append(traceback.format_exc())
+
+    def send(self, cmd):
+        for c in bytes(cmd):
+            if c == ord("S"):
+                self.streaming = True
+            elif c == ord("X"):
+                self.streaming = False
+            elif c in (ord("P"), ord("p")):
+                self.pullups = c == ord("P")
+
+    def close(self):
+        self.running = False
+
+
 def open_board(port, serial_factory=serial.Serial):
     """Avaa portin ja odottaa tunnisteriviä. Palauttaa (serial, None) tai (None, virhe)."""
     ser = serial_factory(port, BAUD, timeout=0.1)  # avaaminen resetoi Unon (DTR)
@@ -459,6 +534,7 @@ class MainWindow(QtWidgets.QMainWindow):
         f.addRow(tr("interval"), self.interval_sb)
         self.interval_info = QtWidgets.QLabel()
         self.interval_info.setStyleSheet("color: gray;")
+        self.interval_info.setWordWrap(True)
         self.interval_info.setToolTip(tr("interval_tip"))
         f.addRow("", self.interval_info)
         self.interval_sb.valueChanged.connect(self._update_interval_info)
@@ -598,6 +674,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.port_cb.blockSignals(True)
         self.port_cb.clear()
         self.port_cb.addItem(tr("auto"), None)
+        self.port_cb.addItem(tr("sim"), SIM_PORT)
         for p in sorted(serial.tools.list_ports.comports(), key=lambda p: p.device):
             self.port_cb.addItem(f"{p.device} – {p.description}", p.device)
         i = self.port_cb.findData(current)
@@ -831,6 +908,10 @@ class MainWindow(QtWidgets.QMainWindow):
         self._set_conn(tr("connecting", port=chosen or tr("auto")), "gray")
         self.start_btn.setEnabled(False)
 
+        if chosen == SIM_PORT:
+            self._connector.done.emit(gen, SIM_PORT, "")
+            return
+
         def work():
             ser, err = None, "no ports"
             for port in ports:
@@ -847,7 +928,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _on_connected(self, gen, ser, err):
         if gen != self._gen or self._closing:  # vanhentunut yritys
-            if ser is not None:
+            if ser is not None and ser != SIM_PORT:
                 ser.close()
             return
         if ser is None:
@@ -864,11 +945,16 @@ class MainWindow(QtWidgets.QMainWindow):
         self._last_rx = time.time()
         self._warned = False
         THREAD_ERRORS.clear()
-        self.board = SerialLink(ser, self._on_packet)
+        if ser == SIM_PORT:
+            self.board = SimLink(self._on_packet)
+            text = tr("sim_connected")
+        else:
+            self.board = SerialLink(ser, self._on_packet)
+            text = tr("connected", port=ser.port)
         self.board.start()
         self._send_pullups()
         self.board.send(b"S")
-        self._set_conn(tr("connected", port=ser.port), "#4caf50")
+        self._set_conn(text, "#4caf50")
         self.conn_lbl.setToolTip("")
         self.start_btn.setEnabled(True)
 

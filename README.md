@@ -8,6 +8,7 @@ The Arduino runs a small binary-streaming sketch (included); all logic is in a P
 ## Features
 
 - Connects automatically and shows live voltages of all inputs even when not recording
+- Simulation mode (*Port → Simulation*) streams generated analog and digital signals, for trying out the UI without an Arduino
 - Records all (or selected) analog inputs A0–A5
 - Digital inputs D2–D9 as 0/1 lanes under the voltage plots (state changes only, optional internal pull-ups)
 - Divider ratio `(R1 + R2) / R2` is calculated from the resistor values (`100k`, `4k7`, `1M`…) and the resulting input range and resolution (one ADC step) are shown
