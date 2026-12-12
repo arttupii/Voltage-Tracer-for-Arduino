@@ -115,6 +115,7 @@ ADC_MAX = 16383                    # 14 bittiä
 ANALOG_COUNT = 6                   # A0–A5
 DIGITAL_PINS = list(range(2, 10))  # D2–D9 = paketin digitaalitavun bitit 0..7
 DIGITAL_COLOR = "#4fc3f7"
+DIGITAL_LANE_H = 60                # px, digitaalikaistan korkeus
 LEFT_AXIS_WIDTH = 72               # px, y-akselin leveys kaikissa kaistoissa
 
 # Firmwaren protokolla (firmware/VoltageTracer/VoltageTracer.ino), USB-sarjaportti
@@ -461,7 +462,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.names, self.chans = [], []
         self.plots, self.curves, self.vlines = [], [], []
         self._lane_rows, self._lane_shown, self._xref = [], [], None
-        self.dpins, self.dcurves, self.dbufs = [], [], {}
+        self.dpins, self.dcurves, self.dbufs, self.dplots = [], [], {}, []
         self._dig_state = {}
         self._dig_pending = []  # (t, pin, arvo) digitaali-CSV:hen
         self._dig_lock = threading.Lock()
@@ -818,7 +819,7 @@ class MainWindow(QtWidgets.QMainWindow):
     def _build_plots(self, names, fullscales, color_idx, dpins=()):
         self.glw.clear()
         self.plots, self.curves, self.vlines = [], [], []
-        self.dpins, self.dcurves = list(dpins), []
+        self.dpins, self.dcurves, self.dplots = list(dpins), [], []
         # kaistaa vastaava valintarivi (näytä/piilota)
         self._lane_rows = [self.ch_rows[int(n[1:])] if n[1:].isdigit() and int(n[1:]) < len(self.ch_rows)
                            else None for n in names] + [self.dig_rows.get(pin) for pin in self.dpins]
@@ -841,7 +842,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.vlines.append(vline)
         for j, pin in enumerate(self.dpins):  # digitaalikaistat analogisten alle
             p = self.glw.addPlot(row=len(names) + j, col=0, axisItems={"bottom": pg.DateAxisItem()})
-            p.setMaximumHeight(60)
+            p.setMinimumHeight(DIGITAL_LANE_H)
+            p.setMaximumHeight(DIGITAL_LANE_H)
             p.showGrid(x=True, y=False, alpha=0.25)
             p.setLabel("left", f"D{pin}", color=DIGITAL_COLOR)
             p.getAxis("left").setWidth(LEFT_AXIS_WIDTH)
@@ -856,6 +858,7 @@ class MainWindow(QtWidgets.QMainWindow):
             p.vb.sigRangeChangedManually.connect(lambda *_: self.follow_cb.setChecked(False))
             self.plots.append(p)
             self.dcurves.append(curve)
+            self.dplots.append(p)
             self.vlines.append(vline)
         self._xref = self.plots[0] if self.plots else None
         self._apply_visibility()
@@ -874,15 +877,26 @@ class MainWindow(QtWidgets.QMainWindow):
         self.glw.clear()
         for row, p in enumerate(shown):
             self.glw.addItem(p, row=row, col=0)
+        if not any(v for v, p in zip(vis, self.plots) if p not in self.dplots):
+            # vain digitaalikaistoja: kiinteän korkuiset kaistat ylös, tyhjä tila alle
+            spacer = QtWidgets.QGraphicsWidget()
+            spacer.setSizePolicy(QtWidgets.QSizePolicy.Preferred, QtWidgets.QSizePolicy.Expanding)
+            self.glw.addItem(spacer, row=len(shown), col=0)
         for p in self.plots:
             p.setXLink(None)
             p.getAxis("bottom").setStyle(showValues=bool(shown) and p is shown[-1])
+            if p in self.dplots:  # alimmalle kaistalle tilaa aika-akselille
+                h = DIGITAL_LANE_H + (25 if shown and p is shown[-1] else 0)
+                p.setMinimumHeight(h)
+                p.setMaximumHeight(h)
         for p in shown:  # x-linkitys näkyvään kaistaan: piilotetun geometria ei kelpaa
             if p is not ref:
                 p.setXLink(ref)
         self._xref = ref
         if x_range is not None:
             ref.setXRange(*x_range, padding=0)
+        # asettelu voi kutistaa keskialueen sisällön kokoiseksi: takaisin koko näkymän kokoon
+        self.glw.ci.setGeometry(self.glw.range)
 
     def _apply_y(self, *_):
         for p, fs in zip(self.plots, self.fullscales):
