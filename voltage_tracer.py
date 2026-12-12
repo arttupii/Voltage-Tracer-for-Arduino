@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """
-Voltage Tracer for Arduino – nauhoittaa Arduinon analogiatulot ja piirtää ne aikajanalle.
+Voltage Tracer for Arduino – logs Arduino analog inputs and plots them on a timeline.
 
-Arduinoon:  Arduino IDE → File → Examples → Firmata → AnalogFirmata
-Asennus:    pip install pyfirmata2 pyqtgraph PySide6 numpy
-Käyttö:     python voltage_tracer.py
+Arduino:  Arduino IDE → File → Examples → Firmata → AnalogFirmata
+Install:  pip install -r requirements.txt
+Run:      python voltage_tracer.py
 
-Hiiri kuvaajassa:  rulla = zoomaa aikaa, vedä = siirrä, oikea nappi = näkymävalikko.
-Kursoriviiva näyttää kaikkien kanavien arvot tilarivillä.
+Plot mouse controls: wheel = zoom time, drag = pan, right click = view menu.
+The cursor line shows all channel values in the status bar.
+UI language: Finnish / English (View → Language).
 """
 import csv
 import json
@@ -34,7 +35,112 @@ BOARD_TYPES = {
 BOARD_TYPES = {k: v for k, v in BOARD_TYPES.items() if hasattr(pyfirmata2, v[0])}
 
 WINDOWS = [("10 s", 10), ("1 min", 60), ("10 min", 600), ("1 h", 3600),
-           ("6 h", 6 * 3600), ("24 h", 24 * 3600), ("7 vrk", 7 * 24 * 3600)]
+           ("6 h", 6 * 3600), ("24 h", 24 * 3600), ("7 d", 7 * 24 * 3600)]
+
+LANGUAGES = {"fi": "Suomi", "en": "English"}
+LANG = "fi"
+
+STRINGS = {
+    "conn": ("Yhteys", "Connection"),
+    "refresh_tip": ("Päivitä porttilista", "Refresh port list"),
+    "port": ("Portti", "Port"),
+    "auto": ("Automaattinen", "Automatic"),
+    "board": ("Lauta", "Board"),
+    "interval": ("Näytteenväli", "Sample interval"),
+    "interval_tip": ("Firmatan näytteenväli. Käytännön minimi ~10 ms (57600 baud).",
+                     "Firmata sampling interval. Practical minimum ~10 ms (57600 baud)."),
+    "vref_tip": ("ADC:n referenssijännite. Tarkkuutta varten mittaa todellinen\n"
+                 "5 V / AREF yleismittarilla ja kirjoita arvo tähän.",
+                 "ADC reference voltage. For accuracy, measure the actual\n"
+                 "5 V / AREF with a multimeter and enter the value here."),
+    "ratio": ("Muuntosuhde", "Divider ratio"),
+    "r1": ("R1 (ylä)", "R1 (top)"),
+    "r2": ("R2 (maahan)", "R2 (to GND)"),
+    "r_tip": ("Vastuksen arvo ohmeina, esim. 100k, 4k7, 4.7k, 1M, 220.\n"
+              "Jätä R1 tyhjäksi, jos jakajaa ei ole.",
+              "Resistor value in ohms, e.g. 100k, 4k7, 4.7k, 1M, 220.\n"
+              "Leave R1 empty if there is no divider."),
+    "range": ("Mittausalue", "Input range"),
+    "r_invalid": ("Vastusarvo ei kelpaa.", "Invalid resistor value."),
+    "ratio_tip": ("Jännitteenjakajan muuntosuhde = (R1 + R2) / R2\n"
+                  "R1 = ylävastus, R2 = vastus maahan.\nEsim. 100k / 10k → 11",
+                  "Voltage divider ratio = (R1 + R2) / R2\n"
+                  "R1 = top resistor, R2 = resistor to ground.\ne.g. 100k / 10k → 11"),
+    "channels": ("Kanavat", "Channels"),
+    "input": ("Tulo", "Input"),
+    "now": ("Nyt", "Now"),
+    "recording": ("Tallennus", "Recording"),
+    "save_csv": ("Tallenna CSV-tiedostoon", "Save to CSV file"),
+    "folder": ("Kansio", "Folder"),
+    "folder_dlg": ("Tallennuskansio", "Output folder"),
+    "start": ("▶ Aloita", "▶ Start"),
+    "stop": ("■ Pysäytä", "■ Stop"),
+    "open_csv": ("Avaa tallennettu CSV…", "Open saved CSV…"),
+    "open_dlg": ("Avaa mittaus", "Open recording"),
+    "view": ("Näkymä", "View"),
+    "follow": ("Seuraa uusinta", "Follow latest"),
+    "window": ("Ikkuna", "Window"),
+    "yauto": ("Y-akseli automaattisesti", "Auto-scale Y axis"),
+    "all": ("Koko historia", "Full history"),
+    "language": ("Kieli", "Language"),
+    "error": ("Virhe", "Error"),
+    "vref_nan": ("Vref ei ole luku.", "Vref is not a number."),
+    "no_channels": ("Valitse vähintään yksi kanava.", "Select at least one channel."),
+    "conn_failed": ("Yhteys epäonnistui ({port}):\n{e}\n\nOnko Arduinossa AnalogFirmata "
+                    "(tai StandardFirmata) ja onko portti vapaa (esim. Serial Monitor kiinni)?",
+                    "Connection failed ({port}):\n{e}\n\nIs AnalogFirmata (or StandardFirmata) "
+                    "on the Arduino and is the port free (e.g. Serial Monitor closed)?"),
+    "csv_failed": ("CSV-tiedostoa ei voitu luoda:\n{e}", "Could not create CSV file:\n{e}"),
+    "read_failed": ("Tiedoston luku epäonnistui:\n{e}", "Could not read file:\n{e}"),
+    "saved": ("Tallennettu: {path}", "Saved: {path}"),
+    "saving": ("Tallennetaan: {path}", "Recording to: {path}"),
+    "thread_dead": ("Lukusäie kaatui – data ei päivity. Pysäytä ja aloita uudelleen.",
+                    "Read thread crashed – data is not updating. Stop and start again."),
+    "thread_silent": ("Lukusäie pysähtyi ilman virheilmoitusta.",
+                      "Read thread stopped without an error message."),
+    "read_error": ("Lukuvirhe", "Read error"),
+    "no_data": ("Ei dataa Arduinolta {s:.0f} s", "No data from Arduino for {s:.0f} s"),
+    "date_fmt": ("%d.%m.%Y %H:%M:%S.%f", "%Y-%m-%d %H:%M:%S.%f"),
+    "default_dir": ("jannitelogi", "voltage_logs"),
+}
+
+
+def parse_ohms(text):
+    """'100k', '4k7', '4.7k', '1M', '220', '220R', '' -> ohmit (float) tai None (tyhjä).
+    Virheellinen arvo -> ValueError."""
+    t = text.strip().replace(",", ".").replace(" ", "").replace("Ω", "").lower()
+    if t.endswith("ohm"):
+        t = t[:-3]
+    if not t:
+        return None
+    mult = {"r": 1, "k": 1e3, "m": 1e6}
+    for ch, m in mult.items():
+        if ch in t:
+            a, _, b = t.partition(ch)
+            if b and not b.isdigit():
+                raise ValueError(text)
+            value = float(f"{a or 0}.{b}" if b else a) * m
+            break
+    else:
+        value = float(t)
+    if value < 0:
+        raise ValueError(text)
+    return value
+
+
+def divider_ratio(r1, r2):
+    """(R1 + R2) / R2. Ei jakajaa (R1 tyhjä/0) -> 1."""
+    if not r1:
+        return 1.0
+    if not r2:
+        raise ValueError("R2")
+    return (r1 + r2) / r2
+
+
+def tr(key, **kw):
+    text = STRINGS[key][0 if LANG == "fi" else 1]
+    return text.format(**kw) if kw else text
+
 
 THREAD_ERRORS = []  # taustasäikeiden kaatumiset (pyfirmata2:n lukusäie)
 
@@ -126,79 +232,90 @@ class MainWindow(QtWidgets.QMainWindow):
         side = QtWidgets.QWidget()
         lay = QtWidgets.QVBoxLayout(side)
 
-        g = QtWidgets.QGroupBox("Yhteys")
+        g = QtWidgets.QGroupBox(tr("conn"))
         f = QtWidgets.QFormLayout(g)
         self.port_cb = QtWidgets.QComboBox()
         refresh = QtWidgets.QToolButton(text="⟳")
-        refresh.setToolTip("Päivitä porttilista")
+        refresh.setToolTip(tr("refresh_tip"))
         refresh.clicked.connect(self._fill_ports)
         row = QtWidgets.QHBoxLayout()
         row.addWidget(self.port_cb, 1)
         row.addWidget(refresh)
-        f.addRow("Portti", row)
+        f.addRow(tr("port"), row)
         self.board_cb = QtWidgets.QComboBox()
         self.board_cb.addItems(list(BOARD_TYPES))
         self.board_cb.currentTextChanged.connect(self._build_channel_rows)
-        f.addRow("Lauta", self.board_cb)
+        f.addRow(tr("board"), self.board_cb)
         self.interval_sb = QtWidgets.QSpinBox(minimum=1, maximum=60000, value=20, suffix=" ms")
-        self.interval_sb.setToolTip("Firmatan näytteenväli. Käytännön minimi ~10 ms (57600 baud).")
-        f.addRow("Näytteenväli", self.interval_sb)
+        self.interval_sb.setToolTip(tr("interval_tip"))
+        f.addRow(tr("interval"), self.interval_sb)
         self.vref_cb = QtWidgets.QComboBox(editable=True)
         self.vref_cb.addItems(["5.0", "3.3", "1.1", "2.56"])
-        self.vref_cb.setToolTip("ADC:n referenssijännite. Tarkkuutta varten mittaa todellinen\n"
-                                "5 V / AREF yleismittarilla ja kirjoita arvo tähän.")
+        self.vref_cb.setToolTip(tr("vref_tip"))
         f.addRow("Vref (V)", self.vref_cb)
-        self.ratio_sb = QtWidgets.QDoubleSpinBox(decimals=3, minimum=0.001, maximum=10000,
-                                                 value=1.0, singleStep=0.1)
-        self.ratio_sb.setToolTip("Jännitteenjakajan muuntosuhde = (R1 + R2) / R2\n"
-                                 "R1 = ylävastus, R2 = vastus maahan.\n"
-                                 "Esim. 100k / 10k → 11")
-        f.addRow("Muuntosuhde", self.ratio_sb)
+        self.r1_le = QtWidgets.QLineEdit(placeholderText="100k")
+        self.r2_le = QtWidgets.QLineEdit(placeholderText="10k")
+        for le, key in ((self.r1_le, "r1"), (self.r2_le, "r2")):
+            le.setToolTip(tr("r_tip"))
+            le.textChanged.connect(self._update_ratio)
+            f.addRow(tr(key), le)
+        self.ratio_lbl = QtWidgets.QLabel()
+        self.ratio_lbl.setToolTip(tr("ratio_tip"))
+        f.addRow(tr("ratio"), self.ratio_lbl)
+        self.range_lbl = QtWidgets.QLabel()
+        f.addRow(tr("range"), self.range_lbl)
+        self.vref_cb.currentTextChanged.connect(self._update_ratio)
         lay.addWidget(g)
 
-        g = QtWidgets.QGroupBox("Kanavat")
+        g = QtWidgets.QGroupBox(tr("channels"))
         self.ch_grid = QtWidgets.QGridLayout(g)
         self.ch_rows = []
         lay.addWidget(g)
         self._build_channel_rows()
 
-        g = QtWidgets.QGroupBox("Tallennus")
+        g = QtWidgets.QGroupBox(tr("recording"))
         f = QtWidgets.QFormLayout(g)
-        self.save_cb = QtWidgets.QCheckBox("Tallenna CSV-tiedostoon", checked=True)
+        self.save_cb = QtWidgets.QCheckBox(tr("save_csv"), checked=True)
         f.addRow(self.save_cb)
-        self.dir_le = QtWidgets.QLineEdit(str(Path.home() / "jannitelogi"))
+        self.dir_le = QtWidgets.QLineEdit(str(Path.home() / tr("default_dir")))
         browse = QtWidgets.QToolButton(text="…")
         browse.clicked.connect(self._browse_dir)
         row = QtWidgets.QHBoxLayout()
         row.addWidget(self.dir_le, 1)
         row.addWidget(browse)
-        f.addRow("Kansio", row)
+        f.addRow(tr("folder"), row)
         lay.addWidget(g)
 
-        self.start_btn = QtWidgets.QPushButton("▶ Aloita")
+        self.start_btn = QtWidgets.QPushButton(tr("start"))
         self.start_btn.setMinimumHeight(36)
         self.start_btn.clicked.connect(self._toggle)
         lay.addWidget(self.start_btn)
-        self.open_btn = QtWidgets.QPushButton("Avaa tallennettu CSV…")
+        self.open_btn = QtWidgets.QPushButton(tr("open_csv"))
         self.open_btn.clicked.connect(self._load_csv)
         lay.addWidget(self.open_btn)
 
-        g = QtWidgets.QGroupBox("Näkymä")
+        g = QtWidgets.QGroupBox(tr("view"))
         f = QtWidgets.QFormLayout(g)
-        self.follow_cb = QtWidgets.QCheckBox("Seuraa uusinta", checked=True)
+        self.follow_cb = QtWidgets.QCheckBox(tr("follow"), checked=True)
         f.addRow(self.follow_cb)
         self.window_cb = QtWidgets.QComboBox()
         for label, sec in WINDOWS:
             self.window_cb.addItem(label, sec)
         self.window_cb.setCurrentIndex(1)
         self.window_cb.currentIndexChanged.connect(lambda *_: self.follow_cb.setChecked(True))
-        f.addRow("Ikkuna", self.window_cb)
-        self.yauto_cb = QtWidgets.QCheckBox("Y-akseli automaattisesti")
+        f.addRow(tr("window"), self.window_cb)
+        self.yauto_cb = QtWidgets.QCheckBox(tr("yauto"))
         self.yauto_cb.toggled.connect(self._apply_y)
         f.addRow(self.yauto_cb)
-        all_btn = QtWidgets.QPushButton("Koko historia")
+        all_btn = QtWidgets.QPushButton(tr("all"))
         all_btn.clicked.connect(self._show_all)
         f.addRow(all_btn)
+        self.lang_cb = QtWidgets.QComboBox()
+        for code, name in LANGUAGES.items():
+            self.lang_cb.addItem(name, code)
+        self.lang_cb.setCurrentIndex(self.lang_cb.findData(LANG))
+        self.lang_cb.currentIndexChanged.connect(self._change_language)
+        f.addRow(tr("language"), self.lang_cb)
         lay.addWidget(g)
         lay.addStretch()
 
@@ -220,12 +337,31 @@ class MainWindow(QtWidgets.QMainWindow):
         self.statusBar().addPermanentWidget(self.readout, 1)
 
         self._settings_widgets = [self.port_cb, refresh, self.board_cb, self.interval_sb,
-                                  self.vref_cb, self.ratio_sb, self.save_cb, self.dir_le, browse]
+                                  self.vref_cb, self.r1_le, self.r2_le, self.save_cb, self.dir_le, browse,
+                                  self.lang_cb]
         self._fill_ports()
+        self._update_ratio()
+
+    def _ratio(self):
+        """Palauttaa (vref, muuntosuhde). Virheellinen syöte -> ValueError."""
+        vref = float(self.vref_cb.currentText().replace(",", "."))
+        return vref, divider_ratio(parse_ohms(self.r1_le.text()), parse_ohms(self.r2_le.text()))
+
+    def _update_ratio(self, *_):
+        try:
+            vref, ratio = self._ratio()
+        except (ValueError, ZeroDivisionError):
+            self.ratio_lbl.setText("–")
+            self.range_lbl.setText("–")
+            self.ratio_lbl.setStyleSheet("color: red;")
+            return
+        self.ratio_lbl.setStyleSheet("")
+        self.ratio_lbl.setText(f"{ratio:.4g}")
+        self.range_lbl.setText(f"0 – {vref * ratio:.4g} V")
 
     def _fill_ports(self):
         self.port_cb.clear()
-        self.port_cb.addItem("Automaattinen", None)
+        self.port_cb.addItem(tr("auto"), None)
         for p in sorted(serial.tools.list_ports.comports(), key=lambda p: p.device):
             self.port_cb.addItem(f"{p.device} – {p.description}", p.device)
 
@@ -234,7 +370,7 @@ class MainWindow(QtWidgets.QMainWindow):
             w = self.ch_grid.takeAt(0).widget()
             if w:
                 w.deleteLater()
-        for col, h in enumerate(("Tulo", "Nyt")):
+        for col, h in enumerate((tr("input"), tr("now"))):
             self.ch_grid.addWidget(QtWidgets.QLabel(f"<b>{h}</b>"), 0, col)
         n = BOARD_TYPES[self.board_cb.currentText()][1]
         self.ch_rows = [ChannelRow(self.ch_grid, ch + 1, ch) for ch in range(n)]
@@ -261,7 +397,8 @@ class MainWindow(QtWidgets.QMainWindow):
             self.port_cb.setCurrentIndex(i)
         self.interval_sb.setValue(int(s.value("interval_ms", self.interval_sb.value())))
         self.vref_cb.setCurrentText(str(s.value("vref", self.vref_cb.currentText())))
-        self.ratio_sb.setValue(float(s.value("ratio", self.ratio_sb.value())))
+        self.r1_le.setText(str(s.value("r1", "")))
+        self.r2_le.setText(str(s.value("r2", "")))
         self.save_cb.setChecked(s.value("save_csv", "true") in (True, "true"))
         self.dir_le.setText(str(s.value("csv_dir", self.dir_le.text())))
         self.window_cb.setCurrentIndex(int(s.value("window_idx", self.window_cb.currentIndex())))
@@ -270,6 +407,21 @@ class MainWindow(QtWidgets.QMainWindow):
         geom = s.value("geometry")
         if geom is not None:
             self.restoreGeometry(geom)
+
+    def _change_language(self, *_):
+        """Vaihtaa kielen rakentamalla ikkunan uudelleen (vain kun mittaus ei ole käynnissä)."""
+        global LANG
+        self._save_settings()
+        LANG = self.lang_cb.currentData()
+        self.settings.setValue("language", LANG)
+        new = MainWindow()
+        if self.buf is not None:  # siirrä avattu data uuteen ikkunaan
+            new.buf, new.names = self.buf, self.names
+            new._build_plots(self.names, self.fullscales, self._color_idx)
+            new._refresh()
+        new.show()
+        QtWidgets.QApplication.instance().main_window = new
+        self.close()
 
     def _save_settings(self):
         for ch, r in enumerate(self.ch_rows):
@@ -280,7 +432,8 @@ class MainWindow(QtWidgets.QMainWindow):
         s.setValue("port", self.port_cb.currentData() or "")
         s.setValue("interval_ms", self.interval_sb.value())
         s.setValue("vref", self.vref_cb.currentText())
-        s.setValue("ratio", self.ratio_sb.value())
+        s.setValue("r1", self.r1_le.text())
+        s.setValue("r2", self.r2_le.text())
         s.setValue("save_csv", "true" if self.save_cb.isChecked() else "false")
         s.setValue("csv_dir", self.dir_le.text())
         s.setValue("window_idx", self.window_cb.currentIndex())
@@ -289,7 +442,7 @@ class MainWindow(QtWidgets.QMainWindow):
         s.sync()
 
     def _browse_dir(self):
-        d = QtWidgets.QFileDialog.getExistingDirectory(self, "Tallennuskansio", self.dir_le.text())
+        d = QtWidgets.QFileDialog.getExistingDirectory(self, tr("folder_dlg"), self.dir_le.text())
         if d:
             self.dir_le.setText(d)
 
@@ -299,16 +452,17 @@ class MainWindow(QtWidgets.QMainWindow):
         for r in self.ch_rows:
             r.set_enabled(not running)
         self.open_btn.setEnabled(not running)
-        self.start_btn.setText("■ Pysäytä" if running else "▶ Aloita")
+        self.start_btn.setText(tr("stop") if running else tr("start"))
 
     def _error(self, msg):
-        QtWidgets.QMessageBox.warning(self, "Virhe", msg)
+        QtWidgets.QMessageBox.warning(self, tr("error"), msg)
 
     # ---------- kuvaajat ----------
     def _build_plots(self, names, fullscales, color_idx):
         self.glw.clear()
         self.plots, self.curves, self.vlines = [], [], []
         self.fullscales = fullscales
+        self._color_idx = color_idx
         for i, name in enumerate(names):
             p = self.glw.addPlot(row=i, col=0, axisItems={"bottom": pg.DateAxisItem()})
             p.showGrid(x=True, y=True, alpha=0.25)
@@ -357,7 +511,7 @@ class MainWindow(QtWidgets.QMainWindow):
         i = int(np.clip(np.searchsorted(t, x), 0, len(t) - 1))
         if i > 0 and abs(t[i - 1] - x) < abs(t[i] - x):
             i -= 1
-        when = dt.datetime.fromtimestamp(t[i]).strftime("%d.%m.%Y %H:%M:%S.%f")[:-3]
+        when = dt.datetime.fromtimestamp(t[i]).strftime(tr("date_fmt"))[:-3]
         vals = "   ".join(f"{n}={v[i, k]:7.3f} V" for k, n in enumerate(self.names))
         self.readout.setText(f"{when}   {vals}")
 
@@ -372,11 +526,15 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             vref = float(self.vref_cb.currentText().replace(",", "."))
         except ValueError:
-            return self._error("Vref ei ole luku.")
-        ratio = self.ratio_sb.value()
+            return self._error(tr("vref_nan"))
+        try:
+            _, ratio = self._ratio()
+        except (ValueError, ZeroDivisionError):
+            return self._error(tr("r_invalid"))
+        self._ratio_value = ratio
         sel = [(ch, ratio) for ch, r in enumerate(self.ch_rows) if r.cb.isChecked()]
         if not sel:
-            return self._error("Valitse vähintään yksi kanava.")
+            return self._error(tr("no_channels"))
         self._save_settings()
 
         cls = getattr(pyfirmata2, BOARD_TYPES[self.board_cb.currentText()][0])
@@ -385,9 +543,7 @@ class MainWindow(QtWidgets.QMainWindow):
         try:
             board = cls(port)
         except Exception as e:
-            return self._error(f"Yhteys epäonnistui ({port}):\n{e}\n\n"
-                               "Onko Arduinossa AnalogFirmata (tai StandardFirmata) ja onko portti vapaa "
-                               "(esim. Serial Monitor kiinni)?")
+            return self._error(tr("conn_failed", port=port, e=e))
         finally:
             QtWidgets.QApplication.restoreOverrideCursor()
 
@@ -409,7 +565,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._open_csv(vref, sel)
             except OSError as e:
                 board.exit()
-                return self._error(f"CSV-tiedostoa ei voitu luoda:\n{e}")
+                return self._error(tr("csv_failed", e=e))
 
         self.board = board
         board.samplingOn(self.interval_sb.value())
@@ -442,7 +598,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._write_csv()
         if self.csv_file:
             self.csv_file.close()
-            self.statusBar().showMessage(f"Tallennettu: {self.csv_file.name}", 10000)
+            self.statusBar().showMessage(tr("saved", path=self.csv_file.name), 10000)
         self.csv_file = self.csv_writer = None
         self._set_running(False)
 
@@ -452,12 +608,13 @@ class MainWindow(QtWidgets.QMainWindow):
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"jannite_{dt.datetime.now():%Y%m%d_%H%M%S}.csv"
         self.csv_file = open(path, "w", newline="", encoding="utf-8")
-        self.csv_file.write(f"# vref={vref} ratio={self.ratio_sb.value()} "
+        self.csv_file.write(f"# vref={vref} r1={self.r1_le.text() or '-'} "
+                            f"r2={self.r2_le.text() or '-'} ratio={self._ratio_value:.6g} "
                             f"interval_ms={self.interval_sb.value()}\n")
         self.csv_writer = csv.writer(self.csv_file)
         self.csv_writer.writerow(["time_unix", "local_time", *[f"{n}_V" for n in self.names]])
         self.csv_written = 0
-        self.statusBar().showMessage(f"Tallennetaan: {path}", 10000)
+        self.statusBar().showMessage(tr("saving", path=path), 10000)
 
     def _write_csv(self):
         if not (self.csv_writer and self.buf):
@@ -473,7 +630,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _load_csv(self):
         path, _ = QtWidgets.QFileDialog.getOpenFileName(
-            self, "Avaa mittaus", self.dir_le.text(), "CSV (*.csv)")
+            self, tr("open_dlg"), self.dir_le.text(), "CSV (*.csv)")
         if not path:
             return
         try:
@@ -488,7 +645,7 @@ class MainWindow(QtWidgets.QMainWindow):
             data = np.loadtxt(path, delimiter=",", skiprows=skip,
                               usecols=[0, *vcols], ndmin=2)
         except Exception as e:
-            return self._error(f"Tiedoston luku epäonnistui:\n{e}")
+            return self._error(tr("read_failed", e=e))
         self.names = [header[i][:-2] for i in vcols]
         idx = [int(n[1:]) if n[1:].isdigit() else i for i, n in enumerate(self.names)]
         self.buf = DataBuffer.from_arrays(data[:, 0], data[:, 1:])
@@ -507,14 +664,14 @@ class MainWindow(QtWidgets.QMainWindow):
         limit = max(3.0, 10 * self.interval_sb.value() / 1000)
         if dead or THREAD_ERRORS:
             self.statusBar().setStyleSheet("color: red;")
-            self.statusBar().showMessage("Lukusäie kaatui – data ei päivity. Pysäytä ja aloita uudelleen.")
+            self.statusBar().showMessage(tr("thread_dead"))
             if not self._warned:
                 self._warned = True
-                msg = THREAD_ERRORS[-1] if THREAD_ERRORS else "Lukusäie pysähtyi ilman virheilmoitusta."
-                QtWidgets.QMessageBox.critical(self, "Lukuvirhe", msg[-3000:])
+                msg = THREAD_ERRORS[-1] if THREAD_ERRORS else tr("thread_silent")
+                QtWidgets.QMessageBox.critical(self, tr("read_error"), msg[-3000:])
         elif silent > limit:
             self.statusBar().setStyleSheet("color: red;")
-            self.statusBar().showMessage(f"Ei dataa Arduinolta {silent:.0f} s")
+            self.statusBar().showMessage(tr("no_data", s=silent))
         else:
             self.statusBar().setStyleSheet("")
 
@@ -551,8 +708,12 @@ def main():
     app = QtWidgets.QApplication(sys.argv)
     app.setOrganizationName("arttupii")
     app.setApplicationName("VoltageTracer")
-    w = MainWindow()
-    w.show()
+    global LANG
+    saved = QtCore.QSettings().value("language", "")
+    LANG = saved if saved in LANGUAGES else (
+        "fi" if QtCore.QLocale.system().name().startswith("fi") else "en")
+    app.main_window = MainWindow()
+    app.main_window.show()
     sys.exit(app.exec())
 
 
