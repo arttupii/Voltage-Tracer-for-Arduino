@@ -43,7 +43,10 @@ LANG = "fi"
 
 STRINGS = {
     "conn": ("Yhteys", "Connection"),
-    "refresh_tip": ("Päivitä porttilista", "Refresh port list"),
+    "refresh_tip": ("Päivitä porttilista ja yhdistä uudelleen", "Refresh port list and reconnect"),
+    "connecting": ("Yhdistetään {port}…", "Connecting {port}…"),
+    "connected": ("Yhdistetty: {port}", "Connected: {port}"),
+    "not_connected": ("Ei yhteyttä – ⟳ yrittää uudelleen", "Not connected – ⟳ retries"),
     "port": ("Portti", "Port"),
     "auto": ("Automaattinen", "Automatic"),
     "board": ("Lauta", "Board"),
@@ -200,6 +203,11 @@ class DataBuffer:
             return self.t[:self.n], self.v[:self.n]
 
 
+class Connector(QtCore.QObject):
+    """Välittää taustasäikeessä avatun yhteyden pääsäikeeseen."""
+    done = QtCore.Signal(int, object, str)
+
+
 class ChannelRow:
     def __init__(self, grid, row, ch):
         self.cb = QtWidgets.QCheckBox(f"A{ch}", checked=True)
@@ -220,6 +228,16 @@ class MainWindow(QtWidgets.QMainWindow):
         super().__init__()
         self.setWindowTitle("Voltage Tracer for Arduino")
         self.board = None
+        self.recording = False
+        self._ready = self._closing = False
+        self._gen = 0
+        self._raw_all = np.zeros(0)
+        self._last_rx = 0.0
+        self._warned = False
+        self._connector = Connector()
+        self._connector.done.connect(self._on_connected)
+        self._conn_timer = QtCore.QTimer(self, singleShot=True, interval=300)
+        self._conn_timer.timeout.connect(self._connect)
         self.buf = None
         self.names, self.chans = [], []
         self.plots, self.curves, self.vlines = [], [], []
@@ -235,6 +253,8 @@ class MainWindow(QtWidgets.QMainWindow):
         self.timer.setInterval(100)
         self.timer.timeout.connect(self._refresh)
         self.timer.start()
+        self._ready = True
+        self._connect()
 
     # ---------- käyttöliittymä ----------
     def _build_ui(self):
@@ -246,7 +266,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.port_cb = QtWidgets.QComboBox()
         refresh = QtWidgets.QToolButton(text="⟳")
         refresh.setToolTip(tr("refresh_tip"))
-        refresh.clicked.connect(self._fill_ports)
+        refresh.clicked.connect(self._refresh_and_connect)
         row = QtWidgets.QHBoxLayout()
         row.addWidget(self.port_cb, 1)
         row.addWidget(refresh)
@@ -254,7 +274,12 @@ class MainWindow(QtWidgets.QMainWindow):
         self.board_cb = QtWidgets.QComboBox()
         self.board_cb.addItems(list(BOARD_TYPES))
         self.board_cb.currentTextChanged.connect(self._build_channel_rows)
+        self.board_cb.currentTextChanged.connect(self._schedule_connect)
+        self.port_cb.currentIndexChanged.connect(self._schedule_connect)
         f.addRow(tr("board"), self.board_cb)
+        self.conn_lbl = QtWidgets.QLabel()
+        self.conn_lbl.setWordWrap(True)
+        f.addRow("", self.conn_lbl)
         self.interval_sb = QtWidgets.QSpinBox(minimum=FIRMATA_INTERVAL_MS, maximum=3_600_000,
                                               value=FIRMATA_INTERVAL_MS, singleStep=10, suffix=" ms")
         self.interval_sb.setToolTip(tr("interval_tip"))
@@ -376,10 +401,19 @@ class MainWindow(QtWidgets.QMainWindow):
         self.res_lbl.setText(f"{step * 1000:.3g} mV" if step < 1 else f"{step:.3g} V")
 
     def _fill_ports(self):
+        current = self.port_cb.currentData()
+        self.port_cb.blockSignals(True)
         self.port_cb.clear()
         self.port_cb.addItem(tr("auto"), None)
         for p in sorted(serial.tools.list_ports.comports(), key=lambda p: p.device):
             self.port_cb.addItem(f"{p.device} – {p.description}", p.device)
+        i = self.port_cb.findData(current)
+        self.port_cb.setCurrentIndex(max(i, 0))
+        self.port_cb.blockSignals(False)
+
+    def _refresh_and_connect(self):
+        self._fill_ports()
+        self._connect()
 
     def _build_channel_rows(self, *_):
         while self.ch_grid.count():
@@ -430,6 +464,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._save_settings()
         LANG = self.lang_cb.currentData()
         self.settings.setValue("language", LANG)
+        self._disconnect()  # vapauta portti uudelle ikkunalle
         new = MainWindow()
         if self.buf is not None:  # siirrä avattu data uuteen ikkunaan
             new.buf, new.names = self.buf, self.names
@@ -532,91 +567,136 @@ class MainWindow(QtWidgets.QMainWindow):
         self.readout.setText(f"{when}   {vals}")
 
     # ---------- mittaus ----------
-    def _toggle(self):
-        if self.board:
-            self._stop()
-        else:
-            self._start()
+    # ---------- yhteys ----------
+    def _set_conn(self, text, color):
+        self.conn_lbl.setText(text)
+        self.conn_lbl.setStyleSheet(f"color: {color};")
 
-    def _start(self):
-        try:
-            vref = float(self.vref_cb.currentText().replace(",", "."))
-        except ValueError:
-            return self._error(tr("vref_nan"))
-        try:
-            _, ratio = self._ratio()
-        except (ValueError, ZeroDivisionError):
-            return self._error(tr("r_invalid"))
-        self._ratio_value = ratio
-        sel = [(ch, ratio) for ch, r in enumerate(self.ch_rows) if r.cb.isChecked()]
-        if not sel:
-            return self._error(tr("no_channels"))
-        self._save_settings()
+    def _schedule_connect(self, *_):
+        if self._ready and not self.recording:
+            self._conn_timer.start()
 
+    def _connect(self):
+        """Avaa yhteyden taustasäikeessä (pyfirmata2 odottaa laudan resetointia sekunteja)."""
+        if self.recording or self._closing:
+            return
+        self._disconnect()
+        self._gen += 1
+        gen = self._gen
         cls = getattr(pyfirmata2, BOARD_TYPES[self.board_cb.currentText()][0])
         port = self.port_cb.currentData() or cls.AUTODETECT
-        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.WaitCursor)
-        try:
-            board = cls(port)
-        except Exception as e:
-            return self._error(tr("conn_failed", port=port, e=e))
-        finally:
-            QtWidgets.QApplication.restoreOverrideCursor()
+        self._set_conn(tr("connecting", port=self.port_cb.currentData() or tr("auto")), "gray")
+        self.start_btn.setEnabled(False)
 
-        self.chans = [ch for ch, _ in sel]
-        self.names = [f"A{ch}" for ch in self.chans]
-        self.scale = np.array([vref * r for _, r in sel], dtype=np.float32)
-        self._raw = np.zeros(len(sel))
-        self._latest = np.full(len(sel), np.nan, dtype=np.float32)
-        self._last_k = len(sel) - 1
-        self._keep_s = self.interval_sb.value() / 1000
-        self._last_kept = 0.0
-        self._warned = False
-        self._started_at = time.time()
-        THREAD_ERRORS.clear()
-        self.buf = DataBuffer(len(sel))
-        self._build_plots(self.names, list(self.scale), self.chans)
-        self.follow_cb.setChecked(True)
-
-        if self.save_cb.isChecked():
+        def work():
             try:
-                self._open_csv(vref, sel)
-            except OSError as e:
-                board.exit()
-                return self._error(tr("csv_failed", e=e))
+                board, err = cls(port), ""
+            except Exception as e:
+                board, err = None, str(e)
+            self._connector.done.emit(gen, board, err)
+        threading.Thread(target=work, daemon=True).start()
 
-        self.board = board
-        board.samplingOn(FIRMATA_INTERVAL_MS)
-        for k, ch in enumerate(self.chans):
-            pin = board.analog[ch]
-            pin.register_callback(partial(self._on_sample, k))
-            pin.enable_reporting()
-        self._set_running(True)
-
-    def _on_sample(self, k, value):
-        """Kutsutaan pyfirmata2:n säikeestä. value = 0..1 (ADC / 1023)."""
-        if value is None:
+    def _on_connected(self, gen, board, err):
+        if gen != self._gen or self._closing:  # vanhentunut yritys
+            if board is not None:
+                self._close_board(board)
             return
-        try:
-            self._raw[k] = value
-            self._latest[k] = value * self.scale[k]
-            # Firmata raportoi pinnit nousevassa järjestyksessä: viimeinen pinni sulkee kehyksen
-            if k == self._last_k:
-                now = time.time()
-                # harvennus: puolen Firmata-välin toleranssi ajoituksen jitterille
-                if now - self._last_kept >= self._keep_s - FIRMATA_INTERVAL_MS / 2000:
-                    self._last_kept = now
-                    self.buf.append(now, self._latest)
-        except Exception:
-            THREAD_ERRORS.append(traceback.format_exc())
+        if board is None:
+            self._set_conn(tr("not_connected"), "red")
+            self.conn_lbl.setToolTip(tr("conn_failed", port=self.port_cb.currentText(), e=err))
+            return
+        self.board = board
+        n = min(len(board.analog), len(self.ch_rows))
+        self._raw_all = np.full(n, np.nan)
+        self._last_pin = n - 1
+        self._last_rx = time.time()
+        self._warned = False
+        THREAD_ERRORS.clear()
+        board.samplingOn(FIRMATA_INTERVAL_MS)
+        for ch in range(n):
+            pin = board.analog[ch]
+            pin.register_callback(partial(self._on_sample, ch))
+            pin.enable_reporting()
+        port = getattr(getattr(board, "sp", None), "port", "")
+        self._set_conn(tr("connected", port=port), "green")
+        self.conn_lbl.setToolTip("")
+        self.start_btn.setEnabled(True)
 
-    def _stop(self):
-        board, self.board = self.board, None
+    @staticmethod
+    def _close_board(board):
         for fn in (board.samplingOff, board.exit):
             try:
                 fn()
             except Exception:
                 pass
+
+    def _disconnect(self):
+        self._gen += 1  # mitätöi kesken olevat yhdistämiset
+        if self.board is not None:
+            board, self.board = self.board, None
+            self._close_board(board)
+        self._raw_all = np.zeros(0)
+        if hasattr(self, "start_btn") and not self.recording:
+            self.start_btn.setEnabled(False)
+
+    # ---------- mittaus ----------
+    def _toggle(self):
+        if self.recording:
+            self._stop()
+        else:
+            self._start()
+
+    def _start(self):
+        if self.board is None:
+            return
+        try:
+            vref, ratio = self._ratio()
+        except (ValueError, ZeroDivisionError):
+            return self._error(tr("r_invalid"))
+        self._ratio_value = ratio
+        sel = [ch for ch, r in enumerate(self.ch_rows) if r.cb.isChecked() and ch < len(self._raw_all)]
+        if not sel:
+            return self._error(tr("no_channels"))
+        self._save_settings()
+
+        self.chans = sel
+        self._chans_idx = np.array(sel)
+        self.names = [f"A{ch}" for ch in sel]
+        self.scale = np.float32(vref * ratio)
+        self._keep_s = self.interval_sb.value() / 1000
+        self._last_kept = 0.0
+        self.buf = DataBuffer(len(sel))
+        self._build_plots(self.names, [vref * ratio] * len(sel), self.chans)
+        self.follow_cb.setChecked(True)
+        self.setWindowTitle("Voltage Tracer for Arduino")
+
+        if self.save_cb.isChecked():
+            try:
+                self._open_csv(vref, sel)
+            except OSError as e:
+                return self._error(tr("csv_failed", e=e))
+        self.recording = True
+        self._set_running(True)
+
+    def _on_sample(self, ch, value):
+        """Kutsutaan pyfirmata2:n säikeestä. value = 0..1 (ADC / 1023)."""
+        if value is None:
+            return
+        try:
+            self._raw_all[ch] = value
+            # Firmata raportoi pinnit nousevassa järjestyksessä: viimeinen pinni sulkee kehyksen
+            if ch == self._last_pin:
+                now = time.time()
+                self._last_rx = now
+                # harvennus: puolen Firmata-välin toleranssi ajoituksen jitterille
+                if self.recording and now - self._last_kept >= self._keep_s - FIRMATA_INTERVAL_MS / 2000:
+                    self._last_kept = now
+                    self.buf.append(now, self._raw_all[self._chans_idx] * self.scale)
+        except Exception:
+            THREAD_ERRORS.append(traceback.format_exc())
+
+    def _stop(self):
+        self.recording = False
         self._write_csv()
         if self.csv_file:
             self.csv_file.close()
@@ -625,7 +705,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._set_running(False)
 
     # ---------- CSV ----------
-    def _open_csv(self, vref, sel):
+    def _open_csv(self, vref, chans):
         folder = Path(self.dir_le.text()).expanduser()
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"jannite_{dt.datetime.now():%Y%m%d_%H%M%S}.csv"
@@ -677,13 +757,11 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setWindowTitle(f"Voltage Tracer for Arduino – {Path(path).name}")
 
     # ---------- päivitys ----------
-    def _check_alive(self, t):
+    def _check_alive(self):
         """Varoittaa, jos lukusäie on kaatunut tai Arduinolta ei tule dataa."""
         thread = getattr(self.board, "samplerThread", None)
         dead = thread is not None and not thread.is_alive()
-        last = t[-1] if len(t) else self._started_at
-        silent = time.time() - last
-        limit = max(3.0, 3 * self.interval_sb.value() / 1000)
+        silent = time.time() - self._last_rx
         if dead or THREAD_ERRORS:
             self.statusBar().setStyleSheet("color: red;")
             self.statusBar().showMessage(tr("thread_dead"))
@@ -691,36 +769,51 @@ class MainWindow(QtWidgets.QMainWindow):
                 self._warned = True
                 msg = THREAD_ERRORS[-1] if THREAD_ERRORS else tr("thread_silent")
                 QtWidgets.QMessageBox.critical(self, tr("read_error"), msg[-3000:])
-        elif silent > limit:
+        elif silent > 3.0:
             self.statusBar().setStyleSheet("color: red;")
             self.statusBar().showMessage(tr("no_data", s=silent))
         else:
             self.statusBar().setStyleSheet("")
 
+    def _update_live_values(self):
+        """Kanavien nykyarvot aina kun yhteys on auki, myös ilman tallennusta."""
+        try:
+            vref, ratio = self._ratio()
+            scale = vref * ratio
+        except (ValueError, ZeroDivisionError):
+            scale = None
+        for ch, r in enumerate(self.ch_rows):
+            raw = self._raw_all[ch] if ch < len(self._raw_all) else np.nan
+            if scale is None or np.isnan(raw):
+                r.value.setText("–")
+                r.value.setStyleSheet("")
+            else:
+                r.value.setText(f"{raw * scale:.3f} V")
+                r.value.setStyleSheet("color: red;" if raw >= SATURATION else "")
+
     def _refresh(self):
+        if self.board is not None:
+            self._check_alive()
+        self._update_live_values()
         if not self.buf or not self.curves:
             return
         t, v = self.buf.view()
-        if self.board:
-            self._check_alive(t)
         if not len(t):
             return
         for i, c in enumerate(self.curves):
             c.setData(t, v[:, i])
-        if not self.board:
+        if not self.recording:
             return
-        for k, ch in enumerate(self.chans):
-            lbl = self.ch_rows[ch].value
-            lbl.setText(f"{v[-1, k]:.3f} V")
-            lbl.setStyleSheet("color: red;" if self._raw[k] >= SATURATION else "")
         self._write_csv()
         if self.follow_cb.isChecked():
             w = self.window_cb.currentData()
             self.plots[0].setXRange(t[-1] - w, t[-1], padding=0)
 
     def closeEvent(self, e):
-        if self.board:
+        self._closing = True
+        if self.recording:
             self._stop()
+        self._disconnect()
         self._save_settings()
         super().closeEvent(e)
 

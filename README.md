@@ -7,6 +7,7 @@ The Arduino runs the stock **AnalogFirmata** sketch; all logic is in a Python de
 
 ## Features
 
+- Connects automatically and shows live voltages of all inputs even when not recording
 - Records all (or selected) analog inputs A0–A5 / A0–A7 / A0–A15
 - Selectable ADC reference voltage (Vref); divider ratio `(R1 + R2) / R2` is calculated from the resistor values (`100k`, `4k7`, `1M`…) and the resulting input range and resolution (one ADC step) are shown
 - Stacked per-channel plots on a shared, zoomable time axis (pyqtgraph, peak downsampling – fast with hours of data)
@@ -31,7 +32,8 @@ python voltage_tracer.py
 
 ## Usage
 
-Pick the port (or *Automatic*), board type, sample interval, Vref and divider resistors R1/R2, then press **Start**.
+The app connects to the board on startup (and again when the port or board type changes; ⟳ retries) and shows live values.
+Pick the sample interval, Vref and divider resistors R1/R2, then press **Start** to record. **Stop** ends the recording but keeps the connection.
 Mouse wheel zooms time, drag pans, right-click opens the view menu.
 
 ## Notes
