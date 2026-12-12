@@ -2,7 +2,7 @@
 """
 Voltage Tracer for Arduino – nauhoittaa Arduinon analogiatulot ja piirtää ne aikajanalle.
 
-Arduinoon:  Arduino IDE → File → Examples → Firmata → StandardFirmata
+Arduinoon:  Arduino IDE → File → Examples → Firmata → AnalogFirmata
 Asennus:    pip install pyfirmata2 pyqtgraph PySide6 numpy
 Käyttö:     python voltage_tracer.py
 
@@ -15,6 +15,7 @@ import datetime as dt
 import sys
 import threading
 import time
+import traceback
 from functools import partial
 from pathlib import Path
 
@@ -34,6 +35,17 @@ BOARD_TYPES = {k: v for k, v in BOARD_TYPES.items() if hasattr(pyfirmata2, v[0])
 
 WINDOWS = [("10 s", 10), ("1 min", 60), ("10 min", 600), ("1 h", 3600),
            ("6 h", 6 * 3600), ("24 h", 24 * 3600), ("7 vrk", 7 * 24 * 3600)]
+
+THREAD_ERRORS = []  # taustasäikeiden kaatumiset (pyfirmata2:n lukusäie)
+
+
+def _thread_excepthook(args):
+    THREAD_ERRORS.append("".join(traceback.format_exception(
+        args.exc_type, args.exc_value, args.exc_traceback)))
+    sys.__excepthook__(args.exc_type, args.exc_value, args.exc_traceback)
+
+
+threading.excepthook = _thread_excepthook
 
 SATURATION = 0.998  # raaka-arvo (0..1), jonka yli ADC katsotaan saturoituneeksi
 
@@ -374,7 +386,7 @@ class MainWindow(QtWidgets.QMainWindow):
             board = cls(port)
         except Exception as e:
             return self._error(f"Yhteys epäonnistui ({port}):\n{e}\n\n"
-                               "Onko Arduinossa StandardFirmata ja onko portti vapaa "
+                               "Onko Arduinossa AnalogFirmata (tai StandardFirmata) ja onko portti vapaa "
                                "(esim. Serial Monitor kiinni)?")
         finally:
             QtWidgets.QApplication.restoreOverrideCursor()
@@ -385,6 +397,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self._raw = np.zeros(len(sel))
         self._latest = np.full(len(sel), np.nan, dtype=np.float32)
         self._last_k = len(sel) - 1
+        self._warned = False
+        self._started_at = time.time()
+        THREAD_ERRORS.clear()
         self.buf = DataBuffer(len(sel))
         self._build_plots(self.names, list(self.scale), self.chans)
         self.follow_cb.setChecked(True)
@@ -408,11 +423,14 @@ class MainWindow(QtWidgets.QMainWindow):
         """Kutsutaan pyfirmata2:n säikeestä. value = 0..1 (ADC / 1023)."""
         if value is None:
             return
-        self._raw[k] = value
-        self._latest[k] = value * self.scale[k]
-        # Firmata raportoi pinnit nousevassa järjestyksessä: viimeinen pinni sulkee kehyksen
-        if k == self._last_k:
-            self.buf.append(time.time(), self._latest)
+        try:
+            self._raw[k] = value
+            self._latest[k] = value * self.scale[k]
+            # Firmata raportoi pinnit nousevassa järjestyksessä: viimeinen pinni sulkee kehyksen
+            if k == self._last_k:
+                self.buf.append(time.time(), self._latest)
+        except Exception:
+            THREAD_ERRORS.append(traceback.format_exc())
 
     def _stop(self):
         board, self.board = self.board, None
@@ -480,10 +498,32 @@ class MainWindow(QtWidgets.QMainWindow):
         self.setWindowTitle(f"Voltage Tracer for Arduino – {Path(path).name}")
 
     # ---------- päivitys ----------
+    def _check_alive(self, t):
+        """Varoittaa, jos lukusäie on kaatunut tai Arduinolta ei tule dataa."""
+        thread = getattr(self.board, "samplerThread", None)
+        dead = thread is not None and not thread.is_alive()
+        last = t[-1] if len(t) else self._started_at
+        silent = time.time() - last
+        limit = max(3.0, 10 * self.interval_sb.value() / 1000)
+        if dead or THREAD_ERRORS:
+            self.statusBar().setStyleSheet("color: red;")
+            self.statusBar().showMessage("Lukusäie kaatui – data ei päivity. Pysäytä ja aloita uudelleen.")
+            if not self._warned:
+                self._warned = True
+                msg = THREAD_ERRORS[-1] if THREAD_ERRORS else "Lukusäie pysähtyi ilman virheilmoitusta."
+                QtWidgets.QMessageBox.critical(self, "Lukuvirhe", msg[-3000:])
+        elif silent > limit:
+            self.statusBar().setStyleSheet("color: red;")
+            self.statusBar().showMessage(f"Ei dataa Arduinolta {silent:.0f} s")
+        else:
+            self.statusBar().setStyleSheet("")
+
     def _refresh(self):
         if not self.buf or not self.curves:
             return
         t, v = self.buf.view()
+        if self.board:
+            self._check_alive(t)
         if not len(t):
             return
         for i, c in enumerate(self.curves):

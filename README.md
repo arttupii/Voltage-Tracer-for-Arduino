@@ -1,7 +1,7 @@
 # Voltage Tracer for Arduino
 
 Long-term voltage logger for Arduino analog inputs – a bit like a logic analyzer, but for voltages.
-The Arduino runs the stock **StandardFirmata** sketch; all logic is in a Python desktop app.
+The Arduino runs the stock **AnalogFirmata** sketch; all logic is in a Python desktop app.
 
 ## Features
 
@@ -12,11 +12,13 @@ The Arduino runs the stock **StandardFirmata** sketch; all logic is in a Python 
 - Cursor readout of all channels at the mouse position
 - Continuous CSV logging (flushed while running) and reopening of saved logs
 - ADC saturation indicator
+- Warns if the serial read thread crashes or the board stops sending data
 - Settings (port, board, Vref, ratio, channels, CSV folder, view, window size) are remembered between sessions
 
 ## Setup
 
-1. Arduino IDE → **File → Examples → Firmata → StandardFirmata** → upload.
+1. Arduino IDE → **File → Examples → Firmata → AnalogFirmata** → upload.
+   AnalogFirmata is recommended: StandardFirmata also pulls in Wire/I2C handling, and grounding A4/A5 (SDA/SCL) has been seen to stall it.
 2. Install and run:
 
 ```bash
@@ -31,8 +33,8 @@ Mouse wheel zooms time, drag pans, right-click opens the view menu.
 
 ## Notes
 
-- **Vref is only used for scaling.** StandardFirmata uses the board's default reference. On USB power the Uno's "5 V" is often 4.8–5.1 V – measure it and enter the real value.
-  To use the internal 1.1 V or an external AREF, add `analogReference(...)` to StandardFirmata's `setup()` – never feed a voltage into AREF before that.
+- **Vref is only used for scaling.** Firmata uses the board's default reference. On USB power the Uno's "5 V" is often 4.8–5.1 V – measure it and enter the real value.
+  To use the internal 1.1 V or an external AREF, add `analogReference(...)` to the Firmata sketch's `setup()` – never feed a voltage into AREF before that.
 - Practical minimum sample interval is ~10 ms for six channels (Firmata at 57600 baud). Timestamps come from the host clock, so expect a few ms of USB jitter.
 - Firmata reports 10-bit values regardless of the board's ADC resolution.
 
