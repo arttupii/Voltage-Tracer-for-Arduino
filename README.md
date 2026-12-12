@@ -1,7 +1,8 @@
 # Voltage Tracer for Arduino
 
 Long-term voltage logger for Arduino analog inputs, with digital state lanes for D2–D9 – a bit like a logic analyzer, but for voltages.
-The Arduino runs a small binary-streaming sketch (included); all logic is in a Python desktop app.
+Runs on an **Arduino UNO R4 Minima** with a small binary-streaming sketch (included); all logic is in a Python desktop app.
+The earlier UNO R3 version is kept in the branch [`uno-r3`](../../tree/uno-r3) but is no longer maintained.
 
 ![Voltage Tracer for Arduino](docs/screenshot.png)
 
@@ -9,7 +10,7 @@ The Arduino runs a small binary-streaming sketch (included); all logic is in a P
 
 - Connects automatically and shows live voltages of all inputs even when not recording
 - Simulation mode (*Port → Simulation*) streams generated analog and digital signals, for trying out the UI without an Arduino
-- Records all (or selected) analog inputs A0–A5
+- Records all (or selected) analog inputs A0–A5, 14-bit
 - Digital inputs D2–D9 as 0/1 lanes under the voltage plots (state changes only, optional internal pull-ups)
 - Divider ratio `(R1 + R2) / R2` is calculated from the resistor values (`100k`, `4k7`, `1M`…) and the resulting input range and resolution (one ADC step) are shown
 - Stacked per-channel plots on a shared, zoomable time axis (pyqtgraph, peak downsampling – fast with hours of data)
@@ -28,15 +29,13 @@ The Arduino runs a small binary-streaming sketch (included); all logic is in a P
 
 The shield needs its own firmware, **VoltageTracer** (see *Hardware* for why). Upload it once:
 
-1. **Remove the shield** from the Arduino for the first upload. The board may still run a sketch that uses the
-   default reference, which fights the shield's 3.3 V on AREF (R1 limits the current, but don't rely on it).
-2. Install the [Arduino IDE](https://www.arduino.cc/en/software). No extra libraries are needed.
-3. Open `firmware/VoltageTracer/VoltageTracer.ino`.
-4. *Tools → Board* → **Arduino Uno** (or Nano; for an old Nano also *Processor → ATmega328P (Old Bootloader)*).
-5. *Tools → Port* → the Arduino's port.
-6. Click **Upload** and wait for *Done uploading*.
-7. Optional check: *Tools → Serial Monitor*, **115200 baud** – after a reset the board prints `VoltageTracer 1`.
-8. Close the Serial Monitor / Arduino IDE (they keep the port open) and attach the shield.
+1. Install the [Arduino IDE](https://www.arduino.cc/en/software) and, in *Tools → Board → Boards Manager*, the
+   **Arduino UNO R4 Boards** package. No extra libraries are needed.
+2. Open `firmware/VoltageTracer/VoltageTracer.ino`.
+3. *Tools → Board* → **Arduino UNO R4 Minima**, *Tools → Port* → the board's port.
+4. Click **Upload** and wait for *Done uploading*.
+5. Optional check: *Tools → Serial Monitor*, send `?` – the board answers `VoltageTracer 2 R4 14`.
+6. Close the Serial Monitor / Arduino IDE (they keep the port open).
 
 ### 2. PC app
 
@@ -47,64 +46,45 @@ python voltage_tracer.py
 
 ## Usage
 
-The app connects to the board on startup (and again when the port changes; ⟳ retries), checks for the `VoltageTracer 1` line and shows live values.
-Pick the speed (default 1 000 000 baud), the sample interval and divider resistors R1/R2, then press **Start** to record. **Stop** ends the recording but keeps the connection.
+The app connects to the board on startup (and again when the port changes; ⟳ retries), checks for the
+`VoltageTracer 2 R4 14` line and shows live values.
+Pick the sample interval and divider resistors R1/R2, then press **Start** to record. **Stop** ends the recording but keeps the connection.
 Mouse wheel zooms time, drag pans, right-click opens the view menu.
 
 ## Notes
 
-- Vref is fixed to ≈ 3.2 V (the shield's AREF through R1); see *Hardware*.
-- The link speed sets the maximum sample rate. The board sends packets as fast as the link allows; each packet carries the
-  current D2–D9 state and the latest A0–A5 values from the firmware's table. The ADC refreshes that table ≈ 1600 times
-  per second, so at the fastest intervals consecutive analog values can repeat, while the digital inputs are sampled
-  fresh for every packet:
-
-  | Speed | Packets/s = max samples/s | Min interval |
-  |---|---|---|
-  | 115200 | ≈ 600 | 1.7 ms |
-  | 250000 | ≈ 1300 | 0.8 ms |
-  | 500000 | ≈ 2600 | 0.4 ms |
-  | 1000000 | ≈ 5300 | 0.2 ms |
-  | 2000000 | ≈ 10500 | 0.1 ms |
-
-  The app keeps one frame per sample interval and shows the resulting CSV and RAM growth per hour next to it
+- Vref is fixed to ≈ 3.58 V; see *Hardware*.
+- The ADC scans A0–A5 continuously in hardware (14 bits) and the firmware sends a frame with the latest results at most
+  every 100 µs (10 000 frames/s over native USB), so the minimum sample interval is 0.1 ms.
+- The app keeps one frame per sample interval and shows the resulting CSV and RAM growth per hour next to it
   (e.g. 20 ms / 6 channels ≈ 17 MB CSV and 6 MB RAM, 1 ms ≈ 335 MB and 115 MB per hour).
-- Timestamps come from the Arduino's `micros()` (4 µs) and are mapped to the PC clock (minimum-delay tracking, follows the resonator drift), so USB latency does not show in the data.
-- D2–D9 use pin change interrupts: every change is timestamped with `micros()` (4 µs) in the interrupt and sent in its own
-  packet before the next regular frame (up to 16 changes are queued while a packet is going out). Pulses shorter than the
-  interrupt latency (a few µs) can be missed. If the inputs change faster than the link can report (queue full), the
-  interrupts are switched off until the queue is half empty, so a fast signal cannot stall the ADC, the UART or the commands;
-  the state is re-read when they come back on, so the lanes stay correct but edges in between are skipped. Good for servo PWM, IR remotes, slow UART (≤ 2400 baud) and handshakes – not for
-  I²C/SPI.
+- Timestamps come from the Arduino's `micros()` and are mapped to the PC clock (minimum-delay tracking, follows the clock
+  drift), so USB latency does not show in the data.
+- D2–D9: on the UNO R4 Minima only D2, D3 and D8 have external interrupts, so the firmware polls the port input registers
+  on every loop pass; a change is timestamped with `micros()` (1 µs) and sent in its own packet before the next regular frame
+  (up to 64 changes are queued while the USB buffer is full). Good for servo PWM, IR remotes, slow UART and handshakes – not
+  for I²C/SPI.
 
 ## Protocol
 
-After reset the board runs at **115200 baud**, prints `VoltageTracer 1` and waits for single-character commands:
-`S` start streaming, `X` stop, `P` / `p` pull-ups on D2–D9 on / off, and `B` + speed to change the baud rate:
-`B1` 115200, `B2` 250000, `B5` 500000, `BM` 1000000, `BD` 2000000. The board finishes sending at the old speed, switches, and prints
-`VoltageTracer 1` again at the new speed; the app switches its port at the same time and waits for that line
-(250k, 500k, 1M and 2M are exact from 16 MHz; 2M is the ATmega328P's maximum and needs a 16U2, CH340 or FTDI converter –
-not a CP2102; a reset always returns to 115200).
+USB serial (the baud rate is ignored). Single-character commands: `?` prints the id line `VoltageTracer 2 R4 14`
+(protocol 2, board, ADC bits), `S` start streaming, `X` stop, `P` / `p` pull-ups on D2–D9 on / off.
 
-While streaming the ADC converts A0–A5 round-robin without blocking, and 19-byte little-endian packets are written back to
-back straight to the UART data register (no transmit interrupt per byte). D2–D9 changes are caught by pin change interrupts
-and each gets its own packet with the time of the interrupt (up to 16 queued); regular frames carry the state of the newest
-change already sent:
+While streaming, 19-byte little-endian packets are sent – regular frames and one packet per digital change:
 
 | Bytes | Field |
 |---|---|
 | 1 | `0xAA` sync |
 | 4 | `micros()` |
-| 12 | A0–A5, `uint16` 0–1023 (latest conversion of each) |
+| 12 | A0–A5, `uint16` 0–16383 |
 | 1 | D2–D9, D2 = bit 0 |
 | 1 | XOR of the 17 bytes between sync and checksum |
 
-`struct.unpack("<BI6HBB", packet)` decodes it. The ADC register ADMUX is always written with REFS1:0 = 00 (external AREF),
-so the firmware can never connect AVcc to AREF.
+`struct.unpack("<BI6HBB", packet)` decodes it. The firmware always uses the external AREF (VREFH0).
 
 ## Hardware
 
-Arduino Uno shield: six analog input channels A0–A5, each with a voltage divider and a Zener clamp diode, plus eight
+Arduino UNO R4 Minima shield: six analog input channels A0–A5, each with a voltage divider and a Zener clamp diode, plus eight
 digital inputs D2–D9. Analog inputs on JP1, digital inputs on JP3, ground on JP2 and JP4. Designed in Fusion Electronics,
 2-layer board, 68.6 mm wide.
 
@@ -118,15 +98,15 @@ digital inputs D2–D9. Analog inputs on JP1, digital inputs on JP3, ground on J
 | R11–R16 | 1 kΩ | divider to GND (R2 in the app) |
 | D3–D8 | 5.1 V Zener | ADC input clamp |
 | R1 | 1 kΩ | 3.3 V → AREF, short-circuit protection |
-| JP3 | D2–D9 | digital inputs, straight to the ATmega pins (0–5 V only) |
+| JP3 | D2–D9 | digital inputs, straight to the microcontroller pins (0–5 V only) |
 
-**Reference:** AREF gets the Uno's 3.3 V through R1. The AREF pin has an internal resistance of about 32 kΩ to ground, so
-the actual reference is ≈ 3.3 V × 32k / 33k ≈ **3.2 V**; the app uses this value. R1 also limits the current if a sketch
-selects the DEFAULT (AVcc) or INTERNAL reference, which would otherwise short the ATmega's own reference against the 3.3 V
-supply. The readings are only right with the **VoltageTracer** firmware (external AREF), and the app only connects to
-a board that identifies itself as `VoltageTracer 1`.
+**Reference:** AREF gets the board's 3.3 V through R1 (1 kΩ), and the UNO R4 Minima itself has a 5.1 kΩ resistor from
+AREF to 5 V (and a 1 µF capacitor on VREFH0), so AREF settles at (3.3 V / 1k + 5 V / 5.1k) / (1/1k + 1/5.1k) ≈ **3.58 V**.
+Divider 16 → input range 0–57.3 V, resolution ≈ 3.5 mV (14 bits). About 0.3 mA flows from the board's 5 V into the
+shield's 3.3 V line through these resistors.
 
-Divider ratio (15k + 1k) / 1k = 16 → input range 0–51.2 V, resolution ≈ 50 mV.
+The app uses this value. The readings are only right with the **VoltageTracer** firmware (external AREF), and the app
+only connects to a board that identifies itself as `VoltageTracer 2 R4 14`.
 The app's default divider values match these parts. With ¼ W resistors the top resistor limits the safe input to roughly 65 V.
 
 - `hardware/jannitemittari_gerber.zip` – Gerber + drill files, ready to upload to a PCB manufacturer
@@ -138,7 +118,7 @@ The app's default divider values match these parts. With ¼ W resistors the top 
 Voltages:
 
 ```
-# vref=3.2 r1=15k r2=1k ratio=16 interval_ms=20
+# vref=3.579 r1=15k r2=1k ratio=16 interval_ms=20
 time_unix,local_time,A0_V,A1_V
 1797069779.588412,2026-12-12 12:02:59.588412,2.5000,4.1830
 ```

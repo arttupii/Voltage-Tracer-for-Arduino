@@ -13,7 +13,6 @@ UI language: Finnish / English (View → Language).
 import csv
 import struct
 import json
-import math
 import signal
 import datetime as dt
 import sys
@@ -49,19 +48,10 @@ STRINGS = {
     "interval": ("Näyteväli", "Sample interval"),
     "interval_tip": ("Tallennusväli. Arduino lähettää paketteja niin nopeasti kuin yhteys sallii;\n"
                      "ohjelma tallentaa niistä yhden tämän välein. Pienin väli riippuu nopeudesta.\n"
-                     "Analogiarvot päivittyvät ~1600 kertaa/s, digitaalitulot jokaisessa paketissa.",
+                     "Arduino lähettää kehyksiä enintään 10 000/s.",
                      "Recording interval. The Arduino sends packets as fast as the link allows;\n"
                      "the app keeps one of them per interval. The minimum depends on the speed.\n"
-                     "Analog values update ~1600 times/s, digital inputs in every packet."),
-    "baud": ("Nopeus", "Speed"),
-    "baud_tip": ("Sarjayhteyden nopeus. Arduino käynnistyy aina 115200 baudilla ja vaihtaa\n"
-                 "tähän nopeuteen ohjelman pyynnöstä. 250k, 500k, 1M ja 2M ovat tarkkoja 16 MHz:n kellosta.\n"
-                 "2M ei toimi CP2102-muuntimella (max 921600).",
-                 "Serial speed. The Arduino always starts at 115200 baud and switches to this\n"
-                 "speed when the app asks. 250k, 500k, 1M and 2M are exact from the 16 MHz clock.\n"
-                 "2M does not work with a CP2102 converter (max 921600)."),
-    "baud_failed": ("Nopeuden vaihto {baud} baudiin epäonnistui – kokeile pienempää nopeutta.",
-                    "Switching to {baud} baud failed – try a lower speed."),
+                     "The Arduino sends up to 10 000 frames/s."),
     "ratio": ("Muuntosuhde", "Divider ratio"),
     "interval_info": ("{rate} näytettä/s · CSV ≈ {csv} · RAM ≈ {ram} / h",
                       "{rate} samples/s · CSV ≈ {csv} · RAM ≈ {ram} / h"),
@@ -73,9 +63,9 @@ STRINGS = {
               "Leave R1 empty if there is no divider."),
     "range": ("Mittausalue", "Input range"),
     "resolution": ("Tarkkuus", "Resolution"),
-    "resolution_tip": ("Yhden ADC-askeleen jännite: mittausalue / 1023 (10 bittiä).\n"
+    "resolution_tip": ("Yhden ADC-askeleen jännite: mittausalue / 16383 (14 bittiä).\n"
                        "Ei sisällä vastusten toleranssia eikä Vrefin virhettä.",
-                       "Voltage of one ADC step: input range / 1023 (10 bits).\n"
+                       "Voltage of one ADC step: input range / 16383 (14 bits).\n"
                        "Does not include resistor tolerance or Vref error."),
     "r_invalid": ("Vastusarvo ei kelpaa.", "Invalid resistor value."),
     "ratio_tip": ("Jännitteenjakajan muuntosuhde = (R1 + R2) / R2\n"
@@ -101,17 +91,17 @@ STRINGS = {
     "language": ("Kieli", "Language"),
     "digital": ("Digitaali", "Digital"),
     "pullup": ("Ylösvetovastukset", "Pull-ups"),
-    "pullup_tip": ("Kytkee ATmegan sisäiset ylösvetovastukset (~35 kΩ) tuloihin D2–D9.\n"
+    "pullup_tip": ("Kytkee mikrokontrollerin sisäiset ylösvetovastukset tuloihin D2–D9.\n"
                    "Pitää kytkemättömät tulot ykkösenä eikä kohinana.",
-                   "Enables the ATmega's internal pull-ups (~35 kΩ) on D2–D9.\n"
+                   "Enables the microcontroller's internal pull-ups on D2–D9.\n"
                    "Keeps unconnected inputs at 1 instead of floating."),
     "vref_lbl": ("{v:.2f} V (AREF, ulkoinen)", "{v:.2f} V (AREF, external)"),
-    "vref_tip2": ("Shieldillä AREF saa 3,3 V:n 1 kΩ:n vastuksen (R1) kautta. AREF-pinnin sisäinen\n"
-                  "~32 kΩ vastus jakaa jännitteen: 3,3 × 32k / 33k ≈ 3,2 V.\n"
-                  "VoltageTracer-firmware valitsee aina ulkoisen AREF-referenssin.",
-                  "On the shield AREF gets 3.3 V through a 1 kΩ resistor (R1). The AREF pin's\n"
-                  "internal ~32 kΩ divides it: 3.3 × 32k / 33k ≈ 3.2 V.\n"
-                  "The VoltageTracer firmware always selects the external AREF."),
+    "vref_tip2": ("Shieldillä AREF saa 3,3 V:n 1 kΩ:n vastuksen (R1) kautta, ja UNO R4 Miniman\n"
+                  "oma 5,1 kΩ vetää AREFia 5 V:iin: (3,3/1k + 5/5,1k) / (1/1k + 1/5,1k) ≈ 3,58 V.\n"
+                  "VoltageTracer-firmware käyttää aina ulkoista AREF-referenssiä.",
+                  "On the shield AREF gets 3.3 V through a 1 kΩ resistor (R1), and the UNO R4 Minima's\n"
+                  "own 5.1 kΩ pulls AREF to 5 V: (3.3/1k + 5/5.1k) / (1/1k + 1/5.1k) ≈ 3.58 V.\n"
+                  "The VoltageTracer firmware always uses the external AREF."),
     "wrong_fw": ("VoltageTracer-firmwarea ei löytynyt ({port}). Lataa firmware/VoltageTracer "
                  "Arduino IDE:llä (README).",
                  "VoltageTracer firmware not found ({port}). Upload firmware/VoltageTracer "
@@ -188,36 +178,21 @@ def _thread_excepthook(args):
 threading.excepthook = _thread_excepthook
 
 SATURATION = 0.998  # raaka-arvo (0..1), jonka yli ADC katsotaan saturoituneeksi
-# Shieldillä AREF = 3,3 V sarjavastuksen R1 (1k) kautta; AREF-pinnin sisäinen ~32 kΩ maahan jakaa sitä.
-# Firmware valitsee aina ulkoisen AREF-referenssin (ADMUX REFS = 00).
-AREF_SUPPLY, AREF_R1, AREF_RIN = 3.3, 1_000, 32_000
-VREF = round(AREF_SUPPLY * AREF_RIN / (AREF_RIN + AREF_R1), 3)  # ≈ 3.2 V
+# UNO R4 Minima + shield: AREF saa 3,3 V:n R1:n (1k) kautta, ja laudan oma 5,1 kΩ vetää sitä 5 V:iin.
+# Firmware käyttää aina ulkoista AREFia (VREFH0).
+AREF_SUPPLY, AREF_R1, AREF_PULLUP, PULLUP_V = 3.3, 1_000, 5_100, 5.0
+VREF = round((AREF_SUPPLY / AREF_R1 + PULLUP_V / AREF_PULLUP) / (1 / AREF_R1 + 1 / AREF_PULLUP), 3)  # ≈ 3,58 V
+ADC_MAX = 16383                    # 14 bittiä
 ANALOG_COUNT = 6                   # A0–A5
 DIGITAL_PINS = list(range(2, 10))  # D2–D9 = paketin digitaalitavun bitit 0..7
 DIGITAL_COLOR = "#4fc3f7"
 
-# Firmwaren protokolla (firmware/VoltageTracer/VoltageTracer.ino)
-START_BAUD = 115_200  # Arduino aloittaa aina tällä
-BAUDS = {115_200: b"1", 250_000: b"2", 500_000: b"5", 1_000_000: b"M", 2_000_000: b"D"}  # nopeus -> 'B'-komennon merkki
-DEFAULT_BAUD = 1_000_000
-FIRMWARE_ID = b"VoltageTracer 1"
+# Firmwaren protokolla (firmware/VoltageTracer/VoltageTracer.ino), USB-sarjaportti
+FIRMWARE_ID = b"VoltageTracer 2 R4 14"
 PACKET = struct.Struct("<BI6HBB")  # 0xAA | micros | A0..A5 | D2..D9 | XOR
 SYNC = 0xAA
-
-
-def packet_rate(baud):
-    """Paketteja sekunnissa: 10 bittiä/tavu, 19 tavua/paketti."""
-    return baud / 10 / PACKET.size
-
-
-def max_sample_rate(baud):
-    """Suurin näytenopeus = pakettinopeus. Analogiarvot tulevat Arduinon taulukosta (ADC päivittää
-    sitä ~1600 kierrosta/s), digitaalitulot luetaan jokaiseen pakettiin."""
-    return packet_rate(baud)
-
-
-def min_interval_ms(baud):
-    return math.ceil(1000 / max_sample_rate(baud) * 10) / 10  # 0,1 ms:n tarkkuus
+FRAME_RATE = 10_000                # firmware lähettää tavallisia kehyksiä enintään näin monta / s
+MIN_INTERVAL_MS = 0.1
 
 
 class SerialLink(threading.Thread):
@@ -302,12 +277,12 @@ SIM_PORT = "SIM"
 
 class SimLink(threading.Thread):
     """Simuloitu Arduino käyttöliittymän testaamiseen: sama rajapinta kuin SerialLinkillä,
-    paketteja valitun nopeuden tahdissa."""
+    14-bittiset arvot, 10 000 pakettia/s."""
 
-    def __init__(self, on_packet, baud=DEFAULT_BAUD):
+    def __init__(self, on_packet):
         super().__init__(daemon=True)
         self.on_packet = on_packet
-        self.rate = packet_rate(baud)
+        self.rate = FRAME_RATE
         self.running = True
         self.streaming = False
         self.pullups = False
@@ -326,7 +301,7 @@ class SimLink(threading.Thread):
             800 if (t % 1) < 0.5 else 200,                                # A4: kanttiaalto 1 Hz
             300 + self._rng.normal(0, 4) + (600 if (t % 7) < 0.01 else 0),  # A5: kohina + piikki 7 s välein
         )
-        return tuple(int(min(1023, max(0, v))) for v in a)
+        return tuple(int(min(16383, max(0, v * 16))) for v in a)  # 10-bittisestä 14-bittiseksi
 
     def _digital(self, t):
         if self._rng.random() < 0.0002:  # D5: satunnainen "napin painallus"
@@ -370,40 +345,29 @@ class SimLink(threading.Thread):
 
 
 def _wait_id(ser, seconds):
+    """Kysyy tunnistetta ("?") puolen sekunnin välein ja odottaa riviä "VoltageTracer 2 R4 14"."""
     seen = bytearray()
     deadline = time.time() + seconds
+    next_query = 0.0
     while time.time() < deadline:
-        seen += ser.read(64)
+        if time.time() >= next_query:
+            ser.write(b"X?")  # X: lopeta mahdollinen vanha striimaus
+            next_query = time.time() + 0.5
+        seen += ser.read(256)
         if FIRMWARE_ID in seen:
             return True
+        if len(seen) > 4096:
+            del seen[:-64]
     return False
 
 
-def open_board(port, baud=DEFAULT_BAUD, serial_factory=serial.Serial):
-    """Avaa portin 115200 baudilla, odottaa tunnisteriviä ja vaihtaa nopeuden.
-    Palauttaa (serial, None) tai (None, "wrong_fw" / "baud_failed")."""
-    ser = serial_factory(port, START_BAUD, timeout=0.1)  # avaaminen resetoi Unon (DTR)
+def open_board(port, serial_factory=serial.Serial):
+    """Avaa USB-sarjaportin ja tunnistaa firmwaren. Palauttaa (serial, None) tai (None, "wrong_fw")."""
+    ser = serial_factory(port, 115_200, timeout=0.1)  # nopeudella ei ole merkitystä USB:llä
     try:
-        found = _wait_id(ser, 2.5)
-        if not found:  # ei resetoitunut avattaessa: pulssita DTR kerran
-            ser.dtr = False
-            time.sleep(0.1)
-            ser.dtr = True
-            found = _wait_id(ser, 2.5)
-        if not found:
+        if not _wait_id(ser, 3.0):
             ser.close()
             return None, "wrong_fw"
-        if baud != START_BAUD:
-            ser.write(b"B" + BAUDS[baud])
-            ser.flush()
-            time.sleep(0.005)  # Arduino lähettää jonon loppuun vanhalla nopeudella ja vaihtaa
-            ser.baudrate = baud  # tunnisterivi tulee uudella nopeudella; roskatavut ennen sitä ohitetaan
-            if not _wait_id(ser, 1.0):
-                ser.dtr = False  # palauta Arduino 115200:aan resetillä
-                time.sleep(0.1)
-                ser.dtr = True
-                ser.close()
-                return None, "baud_failed"
         ser.reset_input_buffer()
         return ser, None
     except Exception:
@@ -574,14 +538,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.conn_lbl = QtWidgets.QLabel()
         self.conn_lbl.setWordWrap(True)
         f.addRow("", self.conn_lbl)
-        self.baud_cb = QtWidgets.QComboBox()
-        for b in BAUDS:
-            self.baud_cb.addItem(f"{b:,}".replace(",", " ") + " baud", b)
-        self.baud_cb.setCurrentIndex(self.baud_cb.findData(DEFAULT_BAUD))
-        self.baud_cb.setToolTip(tr("baud_tip"))
-        self.baud_cb.currentIndexChanged.connect(self._on_baud_changed)
-        f.addRow(tr("baud"), self.baud_cb)
-        self.interval_sb = QtWidgets.QDoubleSpinBox(decimals=1, minimum=min_interval_ms(DEFAULT_BAUD),
+        self.interval_sb = QtWidgets.QDoubleSpinBox(decimals=1, minimum=MIN_INTERVAL_MS,
                                                     maximum=3_600_000, value=20, singleStep=1, suffix=" ms")
         self.interval_sb.setToolTip(tr("interval_tip"))
         f.addRow(tr("interval"), self.interval_sb)
@@ -591,9 +548,9 @@ class MainWindow(QtWidgets.QMainWindow):
         self.interval_info.setToolTip(tr("interval_tip"))
         f.addRow("", self.interval_info)
         self.interval_sb.valueChanged.connect(self._update_interval_info)
-        vref_lbl = QtWidgets.QLabel(tr("vref_lbl", v=VREF))
-        vref_lbl.setToolTip(tr("vref_tip2"))
-        f.addRow("Vref", vref_lbl)
+        self.vref_lbl = QtWidgets.QLabel(tr("vref_lbl", v=VREF))
+        self.vref_lbl.setToolTip(tr("vref_tip2"))
+        f.addRow("Vref", self.vref_lbl)
         self.r1_le = QtWidgets.QLineEdit(placeholderText="15k")
         self.r2_le = QtWidgets.QLineEdit(placeholderText="1k")
         for le, key in ((self.r1_le, "r1"), (self.r2_le, "r2")):
@@ -683,23 +640,18 @@ class MainWindow(QtWidgets.QMainWindow):
         self.readout.setFont(QtGui.QFontDatabase.systemFont(QtGui.QFontDatabase.FixedFont))
         self.statusBar().addPermanentWidget(self.readout, 1)
 
-        self._settings_widgets = [self.port_cb, refresh, self.baud_cb, self.interval_sb,
+        self._settings_widgets = [self.port_cb, refresh, self.interval_sb,
                                   self.r1_le, self.r2_le, self.save_cb, self.dir_le, browse,
                                   self.lang_cb]
         self._fill_ports()
         self._update_ratio()
-
-    def _on_baud_changed(self, *_):
-        self.interval_sb.setMinimum(min_interval_ms(self.baud_cb.currentData()))
-        self._update_interval_info()
-        self._schedule_connect()
 
     def _update_interval_info(self, *_):
         """Näytenopeus ja datamäärä tunnissa valitulla välillä ja kanavamäärällä."""
         if not hasattr(self, "interval_info") or not hasattr(self, "ch_rows"):
             return
         n = sum(r.cb.isChecked() for r in self.ch_rows)
-        rate = min(1000 / self.interval_sb.value(), max_sample_rate(self.baud_cb.currentData()))
+        rate = min(1000 / self.interval_sb.value(), FRAME_RATE)
         frames_h = rate * 3600
         csv_b = frames_h * (45 + 8 * n)  # aikaleimat µs-tarkkuudella + "x.xxxx," / kanava
         ram_b = frames_h * (8 + 4 * n)   # float64 aika + float32 / kanava
@@ -724,7 +676,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.ratio_lbl.setStyleSheet("")
         self.ratio_lbl.setText(f"{ratio:.4g}")
         self.range_lbl.setText(f"0 – {vref * ratio:.4g} V")
-        step = vref * ratio / 1023
+        step = vref * ratio / ADC_MAX
         self.res_lbl.setText(f"{step * 1000:.3g} mV" if step < 1 else f"{step:.3g} V")
 
     def _fill_ports(self):
@@ -784,9 +736,6 @@ class MainWindow(QtWidgets.QMainWindow):
         i = self.port_cb.findData(s.value("port", ""))
         if i >= 0:
             self.port_cb.setCurrentIndex(i)
-        i = self.baud_cb.findData(int(s.value("baud", DEFAULT_BAUD)))
-        if i >= 0:
-            self.baud_cb.setCurrentIndex(i)
         self.interval_sb.setValue(float(s.value("interval_ms", 20)))
         self.r1_le.setText(str(s.value("r1", "15k")))   # shieldin vastukset (README: Hardware)
         self.r2_le.setText(str(s.value("r2", "1k")))
@@ -824,7 +773,6 @@ class MainWindow(QtWidgets.QMainWindow):
         s.setValue("pullup", "true" if self.pullup_cb.isChecked() else "false")
         s.setValue("channels", json.dumps(self._ch_cfg))
         s.setValue("port", self.port_cb.currentData() or "")
-        s.setValue("baud", self.baud_cb.currentData())
         s.setValue("interval_ms", self.interval_sb.value())
         s.setValue("r1", self.r1_le.text())
         s.setValue("r2", self.r2_le.text())
@@ -970,7 +918,6 @@ class MainWindow(QtWidgets.QMainWindow):
         self._set_conn(tr("connecting", port=chosen or tr("auto")), "gray")
         self.start_btn.setEnabled(False)
 
-        baud = self.baud_cb.currentData()
         if chosen == SIM_PORT:
             self._connector.done.emit(gen, SIM_PORT, "")
             return
@@ -979,15 +926,13 @@ class MainWindow(QtWidgets.QMainWindow):
             ser, err = None, "no ports"
             for port in ports:
                 try:
-                    ser, err = open_board(port, baud)
+                    ser, err = open_board(port)
                 except Exception as e:
                     ser, err = None, f"{port}: {e}"
                 if ser:
                     break
-                if err in ("wrong_fw", "baud_failed"):
-                    err = f"{err}:{port}"
-                    if err.startswith("baud_failed"):
-                        break  # firmware löytyi, nopeus ei toiminut
+                if err == "wrong_fw":
+                    err = f"wrong_fw:{port}"
             self._connector.done.emit(gen, ser, err)
         threading.Thread(target=work, daemon=True).start()
 
@@ -1000,9 +945,6 @@ class MainWindow(QtWidgets.QMainWindow):
             if err.startswith("wrong_fw:"):
                 self._set_conn(tr("wrong_fw", port=err.split(":", 1)[1]), "red")
                 self.conn_lbl.setToolTip("")
-            elif err.startswith("baud_failed:"):
-                self._set_conn(tr("baud_failed", baud=self.baud_cb.currentData()), "red")
-                self.conn_lbl.setToolTip("")
             else:
                 self._set_conn(tr("not_connected"), "red")
                 self.conn_lbl.setToolTip(tr("conn_failed", port=self.port_cb.currentText(), e=err))
@@ -1014,7 +956,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._warned = False
         THREAD_ERRORS.clear()
         if ser == SIM_PORT:
-            self.board = SimLink(self._on_packet, self.baud_cb.currentData())
+            self.board = SimLink(self._on_packet)
             text = tr("sim_connected")
         else:
             self.board = SerialLink(ser, self._on_packet)
@@ -1031,10 +973,10 @@ class MainWindow(QtWidgets.QMainWindow):
             self.board.send(b"P" if self.pullup_cb.isChecked() else b"p")
 
     def _on_packet(self, t, analog, digital):
-        """Kutsutaan lukusäikeestä jokaiselle paketille (jopa ~5000/s)."""
+        """Kutsutaan lukusäikeestä jokaiselle paketille (jopa ~10 000/s)."""
         try:
             self._last_rx = time.time()
-            self._raw_all = analog  # 0..1023, muunnetaan vasta kun tarvitaan (jopa ~5000 pakettia/s)
+            self._raw_all = analog  # ADC-raaka-arvot, muunnetaan vasta kun tarvitaan (jopa ~10 000 pakettia/s)
             if digital != self._digital:  # digitaalireunat laudan aikaleimalla
                 self._digital = digital
                 for i, pin in enumerate(DIGITAL_PINS):
@@ -1052,7 +994,7 @@ class MainWindow(QtWidgets.QMainWindow):
                 if self._next_keep <= t:  # jäätiin jälkeen (tai ensimmäinen kehys): ei kuroa kiinni
                     self._next_keep = t + self._keep_s
                 if len(self._chans_idx):
-                    raw = np.asarray(analog, dtype=np.float64)[self._chans_idx] / 1023
+                    raw = np.asarray(analog, dtype=np.float64)[self._chans_idx] / ADC_MAX
                     self.buf.append(t, raw * self.scale)
         except Exception:
             THREAD_ERRORS.append(traceback.format_exc())
@@ -1135,7 +1077,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.csv_file = open(path, "w", newline="", encoding="utf-8")
         self.csv_file.write(f"# vref={vref} r1={self.r1_le.text() or '-'} "
                             f"r2={self.r2_le.text() or '-'} ratio={self._ratio_value:.6g} "
-                            f"interval_ms={self.interval_sb.value():g} baud={self.baud_cb.currentData()}\n")
+                            f"interval_ms={self.interval_sb.value():g}\n")
         self.csv_writer = csv.writer(self.csv_file)
         self.csv_writer.writerow(["time_unix", "local_time", *[f"{n}_V" for n in self.names]])
         self.csv_written = 0
@@ -1241,7 +1183,7 @@ class MainWindow(QtWidgets.QMainWindow):
         except (ValueError, ZeroDivisionError):
             scale = None
         for ch, r in enumerate(self.ch_rows):
-            raw = self._raw_all[ch] / 1023 if ch < len(self._raw_all) else np.nan
+            raw = self._raw_all[ch] / ADC_MAX if ch < len(self._raw_all) else np.nan
             if scale is None or np.isnan(raw):
                 r.value.setText("–")
                 r.value.setStyleSheet("")

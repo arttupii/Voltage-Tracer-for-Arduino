@@ -1,212 +1,141 @@
 /*
- * VoltageTracer – firmware for the Voltage Tracer for Arduino shield (Uno / Nano, ATmega328P).
+ * VoltageTracer – firmware for the Voltage Tracer for Arduino shield on an
+ * Arduino UNO R4 Minima (Renesas RA4M1, 48 MHz, native USB).
  *
- * After reset the board starts at 115200 baud, prints one text line
- * "VoltageTracer 1" and waits. Commands from the PC (one character):
+ * Commands from the PC over USB serial (one character):
+ *   ? = print the id line "VoltageTracer 2 R4 14" (protocol 2, board, ADC bits)
  *   S = start streaming, X = stop
  *   P = pull-ups on D2..D9, p = pull-ups off
- *   B + speed = change the baud rate: B1 = 115200, B2 = 250000, B5 = 500000,
- *               BM = 1000000, BD = 2000000. The id line is printed again at the new speed.
  *
- * The ADC converts A0..A5 round-robin all the time (no blocking) and keeps the
- * latest value of each input in a table. While streaming, 19-byte packets
- * (little-endian) are sent back to back. D2..D9 use pin change interrupts:
- * every change is timestamped in the interrupt and gets its own packet:
+ * The ADC scans A0..A5 continuously in hardware (14 bits, external AREF) and the
+ * latest results are read from its data registers. D2..D9 are polled from the
+ * port input registers on every loop pass; a change is timestamped with micros()
+ * and sent right away in its own packet. Regular frames go out at most every
+ * FRAME_US microseconds. Packet (19 bytes, little-endian):
  *   0xAA | micros (4) | A0..A5 (6 x 2) | D2..D9 bits (1) | XOR checksum (1)
  *
- * Packets are written straight to the UART data register (UDR0) from loop(),
- * one byte whenever it is free, so there is no transmit interrupt per byte.
- * Serial is only used for receiving commands and for the id line.
- *
- * ADMUX always selects the external AREF (REFS1:0 = 00), so AVcc is never
- * connected to the AREF pin.
+ * Only D2, D3 and D8 have external interrupts on the Minima, so the digital
+ * inputs are polled instead.
  */
 
-#include <util/atomic.h>
+const unsigned long FRAME_US = 100;  // regular frames: max 10 000 / s
+const byte EDGE_QUEUE = 64;          // digital changes waiting for the USB buffer
 
-const unsigned long START_BAUD = 115200;  // always after reset
-const byte ANALOG_COUNT = 6;              // A0..A5
-const byte EDGE_QUEUE = 16;               // digital changes waiting for the UART
+// A0..A5 = P014, P000, P001, P002, P101, P100 = AN009, AN000, AN001, AN002, AN021, AN022
+const byte ADC_CHANNEL[6] = {9, 0, 1, 2, 21, 22};
 
 struct Packet {
   uint8_t  sync;       // 0xAA
-  uint32_t timeUs;     // micros() of the sample / edge
-  uint16_t analog[6];  // latest A0..A5, 0..1023
+  uint32_t timeUs;     // micros() of the sample / change
+  uint16_t analog[6];  // latest A0..A5, 0..16383
   uint8_t  digital;    // D2 = bit 0 .. D9 = bit 7
   uint8_t  checksum;   // XOR of bytes 1..17
 } __attribute__((packed));
 
 bool streaming = false;
-bool baudPending = false;       // 'B' received, speed character comes next
-uint16_t latest[ANALOG_COUNT];  // newest conversion of each input
-byte adcChannel = 0;
-byte reportedDigital;            // D2..D9 state of the newest edge packet
+byte reportedDigital;  // state of the newest packet sent
+byte lastDigital;      // state seen by the poll
+unsigned long lastFrame;
 
-// packet being sent through UDR0
-Packet tx = {0xAA};
-byte txPos = sizeof(Packet);    // == sizeof(Packet): nothing to send
+unsigned long edgeTime[EDGE_QUEUE];
+byte edgeState[EDGE_QUEUE];
+byte edgeHead = 0, edgeCount = 0;
 
-// digital changes from the pin change interrupts, waiting for the UART
-volatile unsigned long edgeTime[EDGE_QUEUE];
-volatile byte edgeState[EDGE_QUEUE];
-volatile byte edgeHead = 0, edgeCount = 0;
-volatile byte isrDigital;        // last state seen by the interrupts
-
-// D2..D7 = PD2..PD7, D8..D9 = PB0..PB1  ->  bits 0..7
+// D2 = P105, D3 = P104, D4 = P103, D5 = P102, D6 = P106, D7 = P107, D8 = P304, D9 = P303
 static inline __attribute__((always_inline)) byte readDigital() {
-  return (PIND >> 2) | ((PINB & 0x03) << 6);
+  uint32_t p1 = R_PORT1->PIDR;
+  uint32_t p3 = R_PORT3->PIDR;
+  return (byte)(((p1 >> 5) & 1)         // D2
+              | ((p1 >> 4) & 1) << 1    // D3
+              | ((p1 >> 3) & 1) << 2    // D4
+              | ((p1 >> 2) & 1) << 3    // D5
+              | ((p1 >> 6) & 1) << 4    // D6
+              | ((p1 >> 7) & 1) << 5    // D7
+              | ((p3 >> 4) & 1) << 6    // D8
+              | ((p3 >> 3) & 1) << 7);  // D9
 }
-
-// Pin change interrupts: D2..D7 = PCINT18..23 (port D), D8..D9 = PCINT0..1 (port B)
-const byte PCINT_ON = _BV(PCIE2) | _BV(PCIE0);
-
-void pushEdge(byte d) {
-  byte i = (edgeHead + edgeCount) % EDGE_QUEUE;
-  edgeTime[i] = micros();       // works with interrupts off (handles a pending timer0 overflow)
-  edgeState[i] = d;
-  edgeCount++;
-}
-
-void digitalChanged() {
-  byte d = readDigital();
-  if (d == isrDigital) return;  // other pins of the port, or already back
-  isrDigital = d;
-  pushEdge(d);
-  // Queue full: the inputs change faster than the link can report. Switch the
-  // interrupts off so they cannot starve loop() (UART, ADC, commands); loop()
-  // turns them back on when the queue has room again.
-  if (edgeCount >= EDGE_QUEUE) PCICR = 0;
-}
-ISR(PCINT2_vect) { digitalChanged(); }
-ISR(PCINT0_vect) { digitalChanged(); }
 
 void setPullups(bool on) {
   for (byte pin = 2; pin <= 9; pin++) pinMode(pin, on ? INPUT_PULLUP : INPUT);
 }
 
-void adcStart(byte ch) {
-  ADMUX = ch;           // REFS1:0 = 00 -> external AREF, right-adjusted
-  ADCSRA |= _BV(ADSC);  // start; ADSC clears itself when the conversion is done
-}
-
-// one byte to the UART if it is free
-static inline __attribute__((always_inline)) void txService() {
-  if (txPos < sizeof(Packet) && (UCSR0A & _BV(UDRE0))) {
-    UCSR0A = (UCSR0A & (_BV(U2X0) | _BV(MPCM0))) | _BV(TXC0);  // clear TXC0 (as HardwareSerial does)
-    UDR0 = ((byte *)&tx)[txPos++];
+void startAdcScan() {
+  analogReference(AR_EXTERNAL);   // AREF (VREFH0) as the reference, before any conversion
+  for (byte i = 0; i < 6; i++) {
+    analogRead(A0 + i);           // the core puts the pin in analog mode and opens the ADC (14 bits)
   }
+  R_ADC0->ADCSR = 0;              // stop
+  R_ADC0->ADCER &= (uint16_t)~R_ADC0_ADCER_ACE_Msk;  // keep results after reading
+  R_ADC0->ADANSA[0] = 0;
+  R_ADC0->ADANSA[1] = 0;
+  for (byte i = 0; i < 6; i++) {
+    R_ADC0->ADANSA[ADC_CHANNEL[i] / 16] |= (uint16_t)(1u << (ADC_CHANNEL[i] % 16));
+  }
+  R_ADC0->ADCSR = (uint16_t)((2u << R_ADC0_ADCSR_ADCS_Pos) | R_ADC0_ADCSR_ADST_Msk);  // continuous scan, no interrupt
 }
 
-void buildPacket(unsigned long t, byte d) {
-  tx.timeUs = t;
-  tx.digital = d;
-  for (byte i = 0; i < ANALOG_COUNT; i++) tx.analog[i] = latest[i];
-  byte *b = (byte *)&tx;
+void sendPacket(unsigned long t, byte d) {
+  Packet pkt;
+  pkt.sync = 0xAA;
+  pkt.timeUs = t;
+  for (byte i = 0; i < 6; i++) pkt.analog[i] = R_ADC0->ADDR[ADC_CHANNEL[i]];
+  pkt.digital = d;
+  byte *b = (byte *)&pkt;
   byte x = 0;
   for (byte i = 1; i < sizeof(Packet) - 1; i++) x ^= b[i];
-  tx.checksum = x;
-  txPos = 0;
-}
-
-void printId() {
-  Serial.println(F("VoltageTracer 1"));
-  Serial.flush();  // Serial's own transmit must be finished before loop() writes UDR0
-}
-
-void changeBaud(char code) {
-  unsigned long baud;
-  switch (code) {
-    case '1': baud = 115200; break;
-    case '2': baud = 250000; break;   // 250k, 500k, 1M and 2M are exact from 16 MHz
-    case '5': baud = 500000; break;
-    case 'M': baud = 1000000; break;
-    case 'D': baud = 2000000; break;  // maximum of the ATmega328P (F_CPU / 8)
-    default: return;
-  }
-  while (txPos < sizeof(Packet)) txService();  // finish the packet at the old speed
-  while (!(UCSR0A & _BV(TXC0))) {}             // and wait until its last byte is out
-  Serial.end();
-  Serial.begin(baud);
-  printId();
+  pkt.checksum = x;
+  Serial.write(b, sizeof(Packet));
+  reportedDigital = d;
 }
 
 void setup() {
-  ADMUX = 0;            // external AREF before anything else (init() already enabled the ADC, prescaler 128)
   setPullups(false);
-  Serial.begin(START_BAUD);
-  printId();
-  isrDigital = reportedDigital = readDigital();
-  PCMSK2 = 0xFC;                    // D2..D7
-  PCMSK0 = 0x03;                    // D8..D9
-  // PCICR stays 0 until 'S': a fast signal can never block the commands
-  adcStart(0);
+  startAdcScan();
+  Serial.begin(115200);  // speed is ignored by USB CDC
+  lastDigital = reportedDigital = readDigital();
 }
 
 void loop() {
-  // own endless loop: skips the serialEventRun() check that Arduino's main() does between loop() calls
-  for (;;) {
-    txService();
-
-    // ADC: store the finished conversion, start the next input
-    if (!(ADCSRA & _BV(ADSC))) {
-      latest[adcChannel] = ADC;
-      if (++adcChannel >= ANALOG_COUNT) adcChannel = 0;
-      adcStart(adcChannel);
+  // digital change: timestamp now, send as soon as there is room
+  byte d = readDigital();
+  if (d != lastDigital) {
+    lastDigital = d;
+    if (edgeCount < EDGE_QUEUE) {
+      byte i = (edgeHead + edgeCount) % EDGE_QUEUE;
+      edgeTime[i] = micros();
+      edgeState[i] = d;
+      edgeCount++;
     }
+  }
 
-    if (Serial.available()) {
-      char c = Serial.read();
-      if (baudPending) {
-        baudPending = false;
-        changeBaud(c);
-      } else switch (c) {
-        case 'S':
-          ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
-            edgeCount = 0;
-            isrDigital = reportedDigital = readDigital();
-            PCIFR = _BV(PCIF2) | _BV(PCIF0);
-            PCICR = PCINT_ON;
-            streaming = true;
-          }
-          break;
-        case 'X': streaming = false; PCICR = 0; break;
-        case 'P': setPullups(true); break;
-        case 'p': setPullups(false); break;
-        case 'B': baudPending = true; break;
-      }
+  if (Serial.available()) {
+    switch (Serial.read()) {
+      case '?': Serial.println(F("VoltageTracer 2 R4 14")); break;
+      case 'S':
+        edgeCount = 0;
+        lastDigital = reportedDigital = readDigital();
+        lastFrame = micros();
+        streaming = true;
+        break;
+      case 'X': streaming = false; break;
+      case 'P': setPullups(true); break;
+      case 'p': setPullups(false); break;
     }
-    if (!streaming) continue;
+  }
+  if (!streaming) return;
 
-    txService();
-
-    // next packet: queued edges first, otherwise a regular frame.
-    // Regular frames carry the state of the newest edge already sent, so every
-    // change reaches the PC first in its own packet with its own timestamp.
-    if (txPos >= sizeof(Packet)) {
-      unsigned long t;
-      bool edge = false;
-      ATOMIC_BLOCK(ATOMIC_RESTORESTATE) {
-        if (edgeCount) {
-          t = edgeTime[edgeHead];
-          reportedDigital = edgeState[edgeHead];
-          edgeHead = (edgeHead + 1) % EDGE_QUEUE;
-          edgeCount--;
-          edge = true;
-        }
-        // interrupts were switched off by a full queue: back on at half full,
-        // and report the current state if it changed in the meantime
-        if (!PCICR && edgeCount <= EDGE_QUEUE / 2) {
-          byte d = readDigital();
-          if (d != isrDigital) {
-            isrDigital = d;
-            pushEdge(d);
-          }
-          PCIFR = _BV(PCIF2) | _BV(PCIF0);
-          PCICR = PCINT_ON;
-        }
-      }
-      buildPacket(edge ? t : micros(), reportedDigital);
+  int room = Serial.availableForWrite();
+  if (edgeCount && room >= (int)sizeof(Packet)) {
+    // queued changes first, each with its own timestamp
+    sendPacket(edgeTime[edgeHead], edgeState[edgeHead]);
+    edgeHead = (byte)((edgeHead + 1) % EDGE_QUEUE);
+    edgeCount--;
+  } else if (!edgeCount && room >= (int)(2 * sizeof(Packet))) {
+    unsigned long now = micros();
+    if (now - lastFrame >= FRAME_US) {
+      lastFrame += FRAME_US;
+      if (now - lastFrame >= FRAME_US) lastFrame = now;  // fell behind: no catch-up burst
+      sendPacket(now, reportedDigital);
     }
-
   }
 }
