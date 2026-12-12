@@ -1235,9 +1235,7 @@ def main():
     app.setApplicationName("VoltageTracer")
     global LANG
     saved = QtCore.QSettings().value("language", "")
-    system = QtCore.QLocale.system().name().split("_")[0]
-    LANG = saved if saved in LANGUAGES else (system if system in LANGUAGES else
-                                             "en" if "en" in LANGUAGES else BASE_LANG)
+    LANG = saved if saved in LANGUAGES else ("en" if "en" in LANGUAGES else BASE_LANG)
     apply_theme(QtCore.QSettings().value("dark", "true") in (True, "true"))
     app.main_window = MainWindow()
     app.main_window.show()

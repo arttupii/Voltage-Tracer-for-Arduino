@@ -35,7 +35,7 @@ The earlier UNO R3 version is kept in the branch [`uno-r3`](../../tree/uno-r3) b
 | English | `lang/en.json` | |
 | Swedish (Svenska) | `lang/sv.json` | |
 
-The app starts in the system language if it is available, otherwise in English; switch under *View → Language*.
+The app starts in English; switch under *View → Language* (the choice is remembered).
 Each language is a JSON file in `lang/` – add a file to add a language, missing texts fall back to Finnish.
 
 ## Setup
