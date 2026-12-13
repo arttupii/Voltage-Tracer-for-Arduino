@@ -134,7 +134,8 @@ The app's default divider values match these parts. With ¼ W resistors the top 
 ## Case
 
 3D-printable two-part case (box and lid) for the UNO R4 Minima with the shield, outer size about
-78 × 63 × 35 mm, with openings for the board's connectors: [`case/Case.3mf`](case/Case.3mf).
+78 × 63 × 35 mm, with openings for the board's connectors and posts for the shield's mounting holes:
+[`case/case_box.stl`](case/case_box.stl) and [`case/case_lid.stl`](case/case_lid.stl).
 
 ![Case](case/case.png)
 
