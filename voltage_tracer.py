@@ -1047,22 +1047,24 @@ class MainWindow(QtWidgets.QMainWindow):
 
     def _set_cursors(self, pos):
         self._cur_pos = list(pos)
+        self._sync_cursors()
+
+    def _sync_cursors(self):
+        """Kaikkien kaistojen kursoriviivat kohtaan _cur_pos."""
         self._cur_sync = True
-        for pair in self._cur_lines:
-            for k, ln in enumerate(pair):
-                ln.setValue(self._cur_pos[k])
-        self._cur_sync = False
+        try:
+            for pair in self._cur_lines:
+                for k, ln in enumerate(pair):
+                    if ln.value() != self._cur_pos[k]:
+                        ln.setValue(self._cur_pos[k])
+        finally:
+            self._cur_sync = False
 
     def _cursor_moved(self, line):
         if self._cur_sync:
             return
-        k = line.cursor_index
-        self._cur_pos[k] = line.value()
-        self._cur_sync = True
-        for pair in self._cur_lines:
-            if pair[k] is not line:
-                pair[k].setValue(self._cur_pos[k])
-        self._cur_sync = False
+        self._cur_pos[line.cursor_index] = line.value()
+        self._sync_cursors()
         self._update_cursor_table()
 
     def _values_at(self, x):
@@ -1554,6 +1556,7 @@ class MainWindow(QtWidgets.QMainWindow):
             dtimes, dvals = self.dbufs[pin].view()
             c.setData(*step_xy(dtimes, dvals[:, 0], t_end))
         if self.cursor_cb.isChecked():
+            self._sync_cursors()  # varmistus: kaikki kaistat samassa kohdassa
             self._update_cursor_table()
         if not self.recording:
             return
