@@ -17,6 +17,7 @@ The earlier UNO R3 version is kept in the branch [`uno-r3`](../../tree/uno-r3) b
 - Stacked per-channel plots on a shared, zoomable time axis (pyqtgraph, peak downsampling – fast with hours of data)
 - Follow mode with a 1 s … 7 day window, or full-history view
 - Cursor readout of all channels at the mouse position
+- Y axis of the analog lanes: automatic, full measuring range, or your own min–max for all lanes
 - Two draggable cursors (C1, C2): time of each, Δt and 1/Δt, and every visible channel's value at both with the difference
 - Trigger: rising or falling edge of an analog input (at a set level) or a digital input. *Start* arms it; recording keeps the chosen pre-trigger time before the edge and can stop by itself after a set time. The trigger moment is marked in the plots
 - Continuous CSV logging (flushed while running) and reopening of saved logs

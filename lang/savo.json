@@ -35,7 +35,6 @@
     "view": "Näkymä",
     "follow": "Kahto uusinta",
     "window": "Ikkuna",
-    "yauto": "Y-akseli ihtestään",
     "all": "Koko historija (pitkä tarina)",
     "screenshot": "Kuva kuvaajista naapurille näytettäväks",
     "screenshot_tip": "Pistää kuvaajat PNG-kuvana tallennuskansioon ja leikepöyvälle (Ctrl+Shift+S).\nSitten voe näyttee kaekille, mitä tuli mitattua.",
@@ -69,6 +68,8 @@
     "trig_fired": "Nyt pamahti! {time}",
     "trig_none": "Ei pamahtanna – mittää ei tallennettu. Mutta ootettiin hyvässä seurassa.",
     "cursors": "Kursorit",
-    "cursors_on": "Kursorit näkyviin, nii voep mitata"
+    "cursors_on": "Kursorit näkyviin, nii voep mitata",
+    "y_auto": "Ihtestään",
+    "y_custom": "Omanlaenen"
   }
 }

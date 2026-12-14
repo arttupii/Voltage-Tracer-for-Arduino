@@ -37,7 +37,6 @@
     "view": "Visning",
     "follow": "Följ senaste",
     "window": "Fönster",
-    "yauto": "Automatisk Y-axel",
     "all": "Hela historiken",
     "screenshot": "Skärmbild av graferna",
     "screenshot_tip": "Sparar graferna som PNG i utdatamappen och kopierar bilden till urklipp (Ctrl+Shift+S).",
@@ -88,6 +87,12 @@
     "trig_not_recorded": "Triggerkällan {ch} finns inte bland kanalerna som spelas in (Spara).",
     "cursors": "Markörer",
     "cursors_on": "Visa markörer",
-    "cursors_tip": "Två flyttbara lodräta linjer (C1, C2): kanalvärden vid båda och skillnaden. Dra en linje med musen."
+    "cursors_tip": "Två flyttbara lodräta linjer (C1, C2): kanalvärden vid båda och skillnaden. Dra en linje med musen.",
+    "y_axis": "Y-axel",
+    "y_auto": "Automatisk",
+    "y_full": "Hela mätområdet",
+    "y_custom": "Eget område",
+    "y_range": "Område",
+    "y_tip": "Spänningsområde för de analoga graferna. Eget område gäller alla analoga grafer."
   }
 }

@@ -37,7 +37,6 @@
     "view": "Näkymä",
     "follow": "Seuraa uusinta",
     "window": "Ikkuna",
-    "yauto": "Y-akseli automaattisesti",
     "all": "Koko historia",
     "screenshot": "Kuvakaappaus kuvaajista",
     "screenshot_tip": "Tallentaa kuvaajat PNG-kuvana tallennuskansioon ja kopioi kuvan leikepöydälle (Ctrl+Shift+S).",
@@ -88,6 +87,12 @@
     "trig_not_recorded": "Liipaisun lähde {ch} ei ole tallennettavien kanavien joukossa (Tall.).",
     "cursors": "Kursorit",
     "cursors_on": "Näytä kursorit",
-    "cursors_tip": "Kaksi siirrettävää pystyviivaa (C1, C2): kanavien arvot kummassakin kohdassa ja niiden erotus. Raahaa viivaa hiirellä."
+    "cursors_tip": "Kaksi siirrettävää pystyviivaa (C1, C2): kanavien arvot kummassakin kohdassa ja niiden erotus. Raahaa viivaa hiirellä.",
+    "y_axis": "Y-akseli",
+    "y_auto": "Automaattinen",
+    "y_full": "Koko mittausalue",
+    "y_custom": "Oma alue",
+    "y_range": "Alue",
+    "y_tip": "Analogikaistojen jännitealue. Oma alue koskee kaikkia analogikaistoja."
   }
 }

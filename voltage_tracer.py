@@ -642,9 +642,24 @@ class MainWindow(QtWidgets.QMainWindow):
         self.window_cb.setCurrentIndex(1)
         self.window_cb.currentIndexChanged.connect(lambda *_: self.follow_cb.setChecked(True))
         f.addRow(tr("window"), self.window_cb)
-        self.yauto_cb = QtWidgets.QCheckBox(tr("yauto"))
-        self.yauto_cb.toggled.connect(self._apply_y)
-        f.addRow(self.yauto_cb)
+        self.ymode_cb = QtWidgets.QComboBox()
+        self.ymode_cb.addItem(tr("y_auto"), "auto")
+        self.ymode_cb.addItem(tr("y_full"), "full")
+        self.ymode_cb.addItem(tr("y_custom"), "custom")
+        self.ymode_cb.setToolTip(tr("y_tip"))
+        f.addRow(tr("y_axis"), self.ymode_cb)
+        self.ymin_sb = QtWidgets.QDoubleSpinBox(decimals=3, minimum=-1000, maximum=1000, value=0,
+                                                singleStep=0.1, suffix=" V")
+        self.ymax_sb = QtWidgets.QDoubleSpinBox(decimals=3, minimum=-1000, maximum=1000, value=60,
+                                                singleStep=0.1, suffix=" V")
+        yrow = QtWidgets.QHBoxLayout()
+        yrow.addWidget(self.ymin_sb)
+        yrow.addWidget(QtWidgets.QLabel("–"))
+        yrow.addWidget(self.ymax_sb)
+        f.addRow(tr("y_range"), yrow)
+        self.ymode_cb.currentIndexChanged.connect(self._apply_y)
+        self.ymin_sb.valueChanged.connect(self._apply_y)
+        self.ymax_sb.valueChanged.connect(self._apply_y)
         all_btn = QtWidgets.QPushButton(tr("all"))
         all_btn.clicked.connect(self._show_all)
         f.addRow(all_btn)
@@ -844,7 +859,17 @@ class MainWindow(QtWidgets.QMainWindow):
         self.dir_le.setText(str(s.value("csv_dir", self.dir_le.text())))
         self.window_cb.setCurrentIndex(int(s.value("window_idx", self.window_cb.currentIndex())))
         self.follow_cb.setChecked(True)
-        self.yauto_cb.setChecked(s.value("y_auto", "false") in (True, "true"))
+        mode = s.value("y_mode")
+        if mode is None:  # vanha asetus: y_auto true/false
+            mode = "auto" if s.value("y_auto", "false") in (True, "true") else "full"
+        self.ymin_sb.setValue(float(s.value("y_min", 0)))
+        try:
+            vref, ratio = self._ratio()
+            default_max = round(vref * ratio, 1)
+        except ValueError:
+            default_max = 60.0
+        self.ymax_sb.setValue(float(s.value("y_max", default_max)))
+        self.ymode_cb.setCurrentIndex(max(self.ymode_cb.findData(str(mode)), 0))
         self.trig_src.setCurrentIndex(max(self.trig_src.findData(str(s.value("trig_src", ""))), 0))
         self.trig_edge.setCurrentIndex(max(self.trig_edge.findData(str(s.value("trig_edge", "rise"))), 0))
         self.trig_level.setValue(float(s.value("trig_level", 5)))
@@ -889,7 +914,9 @@ class MainWindow(QtWidgets.QMainWindow):
         s.setValue("csv_dir", self.dir_le.text())
         s.setValue("window_idx", self.window_cb.currentIndex())
         s.setValue("dark", "true" if self.dark_cb.isChecked() else "false")
-        s.setValue("y_auto", "true" if self.yauto_cb.isChecked() else "false")
+        s.setValue("y_mode", self.ymode_cb.currentData())
+        s.setValue("y_min", self.ymin_sb.value())
+        s.setValue("y_max", self.ymax_sb.value())
         s.setValue("trig_src", self.trig_src.currentData() or "")
         s.setValue("trig_edge", self.trig_edge.currentData())
         s.setValue("trig_level", self.trig_level.value())
@@ -1149,9 +1176,17 @@ class MainWindow(QtWidgets.QMainWindow):
         self._update_cursor_table()
 
     def _apply_y(self, *_):
+        """Analogikaistojen Y-akseli: automaattinen, koko mittausalue tai käyttäjän oma alue."""
+        mode = self.ymode_cb.currentData()
+        custom = mode == "custom"
+        self.ymin_sb.setEnabled(custom)
+        self.ymax_sb.setEnabled(custom)
+        lo, hi = self.ymin_sb.value(), self.ymax_sb.value()
         for p, fs in zip(self.plots, self.fullscales):
-            if self.yauto_cb.isChecked() or not fs:
+            if not fs or mode == "auto" or (custom and lo >= hi):
                 p.enableAutoRange(y=True)
+            elif custom:
+                p.setYRange(lo, hi, padding=0)
             else:
                 p.setYRange(0, fs, padding=0.02)
 

@@ -35,7 +35,6 @@
     "view": "Näkymä",
     "follow": "Kahto uusinta",
     "window": "Ikkuna",
-    "yauto": "Y-akseli ihtestään",
     "all": "Koko historia (pitempi ku Hossasta Kajjaaniin)",
     "screenshot": "Kuva kuvaajista kylille näytettäväksi",
     "screenshot_tip": "Panee kuvaajat PNG-kuvana tallennuskansioon ja leikepöyvälle (Ctrl+Shift+S).\nKuva säilyy paremmin ku lumiukko huhtikuussa.",
@@ -69,6 +68,8 @@
     "trig_fired": "Nyt laukes! {time}",
     "trig_none": "Ei laukeemista – mitään ei pantu talteen. Hiljasta ku metässä marraskuussa.",
     "cursors": "Kursorit",
-    "cursors_on": "Kursorit näkyviin"
+    "cursors_on": "Kursorit näkyviin",
+    "y_auto": "Ihtestään",
+    "y_custom": "Oma, ku ei muuta oo"
   }
 }

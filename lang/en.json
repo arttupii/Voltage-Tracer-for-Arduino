@@ -37,7 +37,6 @@
     "view": "View",
     "follow": "Follow latest",
     "window": "Window",
-    "yauto": "Auto-scale Y axis",
     "all": "Full history",
     "screenshot": "Screenshot of the plots",
     "screenshot_tip": "Saves the plots as a PNG to the output folder and copies the image to the clipboard (Ctrl+Shift+S).",
@@ -88,6 +87,12 @@
     "trig_not_recorded": "Trigger source {ch} is not among the recorded channels (Rec).",
     "cursors": "Cursors",
     "cursors_on": "Show cursors",
-    "cursors_tip": "Two movable vertical lines (C1, C2): channel values at both and their difference. Drag a line with the mouse."
+    "cursors_tip": "Two movable vertical lines (C1, C2): channel values at both and their difference. Drag a line with the mouse.",
+    "y_axis": "Y axis",
+    "y_auto": "Automatic",
+    "y_full": "Full range",
+    "y_custom": "Custom",
+    "y_range": "Range",
+    "y_tip": "Voltage range of the analog lanes. Custom applies to all analog lanes."
   }
 }
