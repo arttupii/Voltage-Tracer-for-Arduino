@@ -44,6 +44,19 @@ The earlier UNO R3 version is kept in the branch [`uno-r3`](../../tree/uno-r3) b
 The app starts in English; switch under *View → Language* (the choice is remembered).
 Each language is a JSON file in `lang/` – add a file to add a language, missing texts fall back to Finnish.
 
+## Download
+
+Ready-built apps are on the [Releases](https://github.com/arttupii/Voltage-Tracer-for-Arduino/releases) page; no Python needed.
+They are not code-signed, so the first start shows a warning:
+
+- **Windows** – `VoltageTracer-Windows.exe`. SmartScreen: *More info → Run anyway*.
+- **macOS** (Apple Silicon) – `VoltageTracer-macOS.zip`, unzip and open `VoltageTracer.app`. If macOS blocks it:
+  *System Settings → Privacy & Security → Open Anyway*.
+- **Linux** (x86-64) – `VoltageTracer-Linux.tar.gz`, unpack and run `./VoltageTracer`. Needs the Qt xcb libraries
+  (on Ubuntu/Debian `sudo apt install libxcb-cursor0`) and serial port access (`sudo usermod -aG dialout $USER`, then log in again).
+
+The apps are built by GitHub Actions (`.github/workflows/build.yml`) when a version tag such as `v1.0` is pushed.
+
 ## Setup
 
 ### 1. Arduino firmware

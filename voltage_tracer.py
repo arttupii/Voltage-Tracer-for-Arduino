@@ -34,7 +34,8 @@ WINDOWS = [("1 s", 1), ("10 s", 10), ("1 min", 60), ("10 min", 600), ("1 h", 360
 
 # Kielet: lang/<koodi>.json = {"name": ..., "order": ..., "strings": {avain: teksti}}.
 # Uusi kieli = uusi json-tiedosto; puuttuvat avaimet tulevat suomesta (fi.json).
-LANG_DIR = Path(__file__).resolve().parent / "lang"
+# PyInstaller-paketissa datatiedostot ovat sys._MEIPASS-kansiossa
+LANG_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent)) / "lang"
 BASE_LANG = "fi"
 
 

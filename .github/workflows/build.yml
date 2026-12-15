@@ -1,0 +1,66 @@
+name: Build apps
+
+# Tagi v* (esim. v1.0) rakentaa Windows-, macOS- ja Linux-version ja liittää ne GitHubin Releases-sivulle.
+# Actions-välilehdeltä (Run workflow) voi rakentaa myös ilman julkaisua; tiedostot löytyvät silloin ajon Artifacts-kohdasta.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            asset: VoltageTracer-Windows.exe
+          - os: macos-latest          # Apple Silicon
+            asset: VoltageTracer-macOS.zip
+          - os: ubuntu-22.04          # vanhempi glibc: toimii myös uudemmissa jakeluissa
+            asset: VoltageTracer-Linux.tar.gz
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          pyinstaller --noconfirm --clean --onefile --windowed --name VoltageTracer --add-data "lang:lang" voltage_tracer.py
+          Move-Item dist/VoltageTracer.exe ${{ matrix.asset }}
+
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          pyinstaller --noconfirm --clean --windowed --name VoltageTracer --add-data "lang:lang" \
+            --osx-bundle-identifier io.github.arttupii.voltagetracer voltage_tracer.py
+          ditto -c -k --keepParent dist/VoltageTracer.app ${{ matrix.asset }}
+
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          pyinstaller --noconfirm --clean --onefile --windowed --name VoltageTracer --add-data "lang:lang" voltage_tracer.py
+          tar -czf ${{ matrix.asset }} -C dist VoltageTracer
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+
+      - name: Attach to release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ matrix.asset }}
