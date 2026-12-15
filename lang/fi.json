@@ -93,6 +93,12 @@
     "y_full": "Koko mittausalue",
     "y_custom": "Oma alue",
     "y_range": "Alue",
-    "y_tip": "Analogikaistojen jännitealue. Oma alue koskee kaikkia analogikaistoja."
+    "y_tip": "Analogikaistojen jännitealue. Oma alue koskee kaikkia analogikaistoja.",
+    "x_clock": "Kellonaika x-akselille",
+    "x_clock_tip": "Näyttää x-akselilla koko kellonajan (tunnit:minuutit:sekunnit), zoomattaessa myös sekunnin osat. Ilman tätä näytetään vain muuttuva osa.",
+    "comment": "Kommentti",
+    "comment_add": "Lisää kommentti… (Ctrl+K)",
+    "comment_tip": "Lisää kommentin aikajanalle: tallennuksen aikana uusimpaan kohtaan, muuten kursorin C1 kohdalle tai näkymän keskelle.\nTuplaklikkaus kaistalla lisää kommentin klikattuun kohtaan; tuplaklikkaus kommentin kohdalla muokkaa sitä (tyhjä teksti poistaa).",
+    "comment_prompt": "Kommentti hetkelle {time} (tyhjä poistaa):"
   }
 }

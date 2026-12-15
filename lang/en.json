@@ -93,6 +93,12 @@
     "y_full": "Full range",
     "y_custom": "Custom",
     "y_range": "Range",
-    "y_tip": "Voltage range of the analog lanes. Custom applies to all analog lanes."
+    "y_tip": "Voltage range of the analog lanes. Custom applies to all analog lanes.",
+    "x_clock": "Clock time on X axis",
+    "x_clock_tip": "Shows the full clock time (hours:minutes:seconds) on the X axis, with fractions of a second when zoomed in. Without it only the changing part is shown.",
+    "comment": "Comment",
+    "comment_add": "Add comment… (Ctrl+K)",
+    "comment_tip": "Adds a comment to the timeline: while recording at the newest data, otherwise at cursor C1 or the middle of the view.\nDouble-click a lane to add a comment there; double-click at a comment to edit it (empty text deletes).",
+    "comment_prompt": "Comment at {time} (empty deletes):"
   }
 }

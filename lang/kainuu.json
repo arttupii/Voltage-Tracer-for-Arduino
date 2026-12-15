@@ -70,6 +70,8 @@
     "cursors": "Kursorit",
     "cursors_on": "Kursorit näkyviin",
     "y_auto": "Ihtestään",
-    "y_custom": "Oma, ku ei muuta oo"
+    "y_custom": "Oma, ku ei muuta oo",
+    "comment_add": "Pane kommentti… (Ctrl+K)",
+    "comment_prompt": "Mitä tähän sanotaan, {time}? (tyhjä poistaa)"
   }
 }

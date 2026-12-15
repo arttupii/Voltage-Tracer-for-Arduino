@@ -18,6 +18,8 @@ The earlier UNO R3 version is kept in the branch [`uno-r3`](../../tree/uno-r3) b
 - Follow mode with a 1 s … 7 day window, or full-history view
 - Cursor readout of all channels at the mouse position
 - Y axis of the analog lanes: automatic, full measuring range, or your own min–max for all lanes
+- Comments on the timeline: *Add comment…* (Ctrl+K) at the newest data while recording, or double-click a lane at any point; double-click a comment to edit it (empty text deletes)
+- Optional full clock time (HH:MM:SS.sss) on the X axis
 - Two draggable cursors (C1, C2): time of each, Δt and 1/Δt, and every visible channel's value at both with the difference
 - Trigger: rising or falling edge of an analog input (at a set level) or a digital input. *Start* arms it; recording keeps the chosen pre-trigger time before the edge and can stop by itself after a set time. The trigger moment is marked in the plots
 - Continuous CSV logging (flushed while running) and reopening of saved logs
@@ -160,4 +162,11 @@ time_unix,local_time,pin,value
 1797086804.653207,2026-12-12 16:46:44.653207,D2,1
 ```
 
-*Open saved CSV…* loads both files.
+Comments go to `…_comments.csv`, rewritten whenever a comment is added, edited or deleted (also for an opened recording):
+
+```
+time_unix,local_time,comment
+1797350727.081407,2026-12-15 18:05:27.081407,Motor starts
+```
+
+*Open saved CSV…* loads all three files.

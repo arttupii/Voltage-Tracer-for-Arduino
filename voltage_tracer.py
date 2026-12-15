@@ -119,6 +119,7 @@ DIGITAL_LANE_H = 60                # px, digitaalikaistan korkeus
 LEFT_AXIS_WIDTH = 72               # px, y-akselin leveys kaikissa kaistoissa
 CURSOR_COLORS = ("#ffffff", "#ff4081")  # kursorit C1, C2
 TRIGGER_COLOR = "#ff9800"          # liipaisuhetki ja -taso
+COMMENT_COLOR = "#80cbc4"          # kommentit aikajanalla
 
 # Firmwaren protokolla (firmware/VoltageTracer/VoltageTracer.ino), USB-sarjaportti
 FIRMWARE_ID = b"VoltageTracer 2 R4 14"
@@ -414,6 +415,33 @@ class Connector(QtCore.QObject):
 
 
 
+class TimeAxis(pg.DateAxisItem):
+    """Aika-akseli. full_clock: aina koko kellonaika HH:MM:SS(.ssssss), muuten pyqtgraph:n oletus."""
+    full_clock = False
+
+    def setZoomLevelForDensity(self, density):
+        # pidemmät tekstit: harvemmat merkinnät, ettei teksti mene päällekkäin
+        super().setZoomLevelForDensity(density * (2.2 if TimeAxis.full_clock else 1))
+
+    def tickStrings(self, values, scale, spacing):
+        if not TimeAxis.full_clock:
+            return super().tickStrings(values, scale, spacing)
+        dec = 0 if spacing >= 1 else min(6, int(np.ceil(-np.log10(spacing) - 1e-9)))
+        out = []
+        for v in values:
+            try:
+                d = dt.datetime.fromtimestamp(v)
+            except (OverflowError, OSError, ValueError):
+                out.append("")
+                continue
+            if spacing >= 86400:
+                out.append(d.strftime("%d.%m.%Y"))
+            else:
+                frac = f".{d.microsecond:06d}"[:dec + 1] if dec else ""
+                out.append(d.strftime("%H:%M:%S") + frac)
+        return out
+
+
 class Section(QtWidgets.QWidget):
     """Sivupaneelin ryhmä, jonka voi pienentää otsikosta (▾ / ▸)."""
 
@@ -502,6 +530,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self._cur_lines, self._cur_pos, self._cur_sync = [], [0.0, 0.0], False
         self._trig_lines, self._level_line = [], None
         self._fft_plots = set()
+        self.comments, self._comment_items, self._comments_path = [], [], None
         self._trig, self._armed, self._trig_time, self._trig_end = None, False, None, None
         self._dig_state = {}
         self._dig_pending = []  # (t, pin, arvo) digitaali-CSV:hen
@@ -660,9 +689,18 @@ class MainWindow(QtWidgets.QMainWindow):
         self.ymode_cb.currentIndexChanged.connect(self._apply_y)
         self.ymin_sb.valueChanged.connect(self._apply_y)
         self.ymax_sb.valueChanged.connect(self._apply_y)
+        self.clock_cb = QtWidgets.QCheckBox(tr("x_clock"))
+        self.clock_cb.setToolTip(tr("x_clock_tip"))
+        self.clock_cb.toggled.connect(self._apply_clock)
+        f.addRow(self.clock_cb)
         all_btn = QtWidgets.QPushButton(tr("all"))
         all_btn.clicked.connect(self._show_all)
         f.addRow(all_btn)
+        comment_btn = QtWidgets.QPushButton(tr("comment_add"))
+        comment_btn.setToolTip(tr("comment_tip"))
+        comment_btn.clicked.connect(self._add_comment_now)
+        f.addRow(comment_btn)
+        QtGui.QShortcut(QtGui.QKeySequence("Ctrl+K"), self, activated=self._add_comment_now)
         shot_btn = QtWidgets.QPushButton(tr("screenshot"))
         shot_btn.setToolTip(tr("screenshot_tip"))
         shot_btn.clicked.connect(self._screenshot)
@@ -702,6 +740,7 @@ class MainWindow(QtWidgets.QMainWindow):
 
         self.glw = pg.GraphicsLayoutWidget()
         self.glw.scene().sigMouseMoved.connect(self._mouse_moved)
+        self.glw.scene().sigMouseClicked.connect(self._mouse_clicked)
 
         split = QtWidgets.QSplitter()
         split.addWidget(scroll)
@@ -859,6 +898,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.dir_le.setText(str(s.value("csv_dir", self.dir_le.text())))
         self.window_cb.setCurrentIndex(int(s.value("window_idx", self.window_cb.currentIndex())))
         self.follow_cb.setChecked(True)
+        self.clock_cb.setChecked(s.value("x_clock", "false") in (True, "true"))
         mode = s.value("y_mode")
         if mode is None:  # vanha asetus: y_auto true/false
             mode = "auto" if s.value("y_auto", "false") in (True, "true") else "full"
@@ -890,6 +930,7 @@ class MainWindow(QtWidgets.QMainWindow):
         new = MainWindow()
         if self.buf is not None or self.dbufs:  # siirrä avattu data uuteen ikkunaan
             new.buf, new.names, new.dbufs = self.buf, self.names, self.dbufs
+            new.comments, new._comments_path = self.comments, self._comments_path
             new._build_plots(self.names, self.fullscales, self._color_idx, self.dpins)
             new._refresh()
         new.show()
@@ -914,6 +955,7 @@ class MainWindow(QtWidgets.QMainWindow):
         s.setValue("csv_dir", self.dir_le.text())
         s.setValue("window_idx", self.window_cb.currentIndex())
         s.setValue("dark", "true" if self.dark_cb.isChecked() else "false")
+        s.setValue("x_clock", "true" if self.clock_cb.isChecked() else "false")
         s.setValue("y_mode", self.ymode_cb.currentData())
         s.setValue("y_min", self.ymin_sb.value())
         s.setValue("y_max", self.ymax_sb.value())
@@ -962,7 +1004,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.fullscales = fullscales
         self._color_idx = color_idx
         for i, name in enumerate(names):
-            p = self.glw.addPlot(row=i, col=0, axisItems={"bottom": pg.DateAxisItem()})
+            p = self.glw.addPlot(row=i, col=0, axisItems={"bottom": TimeAxis()})
             p.showGrid(x=True, y=True, alpha=0.25)
             p.setLabel("left", name, units="V", color=channel_color(color_idx[i]).name())
             p.getAxis("left").setWidth(LEFT_AXIS_WIDTH)  # sama leveys kaikille: x-akselit kohdakkain
@@ -977,7 +1019,7 @@ class MainWindow(QtWidgets.QMainWindow):
             self.curves.append(curve)
             self.vlines.append(vline)
         for j, pin in enumerate(self.dpins):  # digitaalikaistat analogisten alle
-            p = self.glw.addPlot(row=len(names) + j, col=0, axisItems={"bottom": pg.DateAxisItem()})
+            p = self.glw.addPlot(row=len(names) + j, col=0, axisItems={"bottom": TimeAxis()})
             p.setMinimumHeight(DIGITAL_LANE_H)
             p.setMaximumHeight(DIGITAL_LANE_H)
             p.showGrid(x=True, y=False, alpha=0.25)
@@ -1024,7 +1066,7 @@ class MainWindow(QtWidgets.QMainWindow):
             p.enableAutoRange(x=True)
         else:
             self._fft_plots.discard(p)
-            p.setAxisItems({"bottom": pg.DateAxisItem()})
+            p.setAxisItems({"bottom": TimeAxis()})
         self._apply_visibility()
 
     def _add_overlays(self):
@@ -1057,6 +1099,119 @@ class MainWindow(QtWidgets.QMainWindow):
     def _update_level_line(self, *_):
         if self._level_line is not None and not self.recording:
             self._level_line.setValue(self.trig_level.value())
+
+    def _apply_clock(self, on):
+        TimeAxis.full_clock = on
+        for p in self.plots:
+            ax = p.getAxis("bottom")
+            if isinstance(ax, TimeAxis):
+                ax.picture = None
+                ax.update()
+
+    # ---------- kommentit ----------
+    def _draw_comments(self):
+        """Kommenttiviiva jokaiseen kaistaan, teksti ylimpään näkyvään aikakaistaan."""
+        for p, item in self._comment_items:
+            p.removeItem(item)
+        self._comment_items = []
+        if not self.plots:
+            return
+        timed = [p for p, v in zip(self.plots, self._lane_shown) if v and p not in self._fft_plots]
+        top = timed[0] if timed else None
+        pen = pg.mkPen(COMMENT_COLOR, width=1, style=QtCore.Qt.DotLine)
+        for c in self.comments:
+            for p in self.plots:
+                if p is top:
+                    ln = pg.InfiniteLine(pos=c["t"], angle=90, movable=False, pen=pen, label=c["text"],
+                                         labelOpts={"position": 0.92, "color": COMMENT_COLOR,
+                                                    "fill": (0, 0, 0, 170), "anchors": [(0, 0), (0, 0)]})
+                else:
+                    ln = pg.InfiniteLine(pos=c["t"], angle=90, movable=False, pen=pen)
+                p.addItem(ln, ignoreBounds=True)
+                self._comment_items.append((p, ln))
+
+    def _comment_time_now(self):
+        """Kommentin hetki napista: tallennuksen aikana uusin data, muuten kursori C1 tai näkymän keskikohta."""
+        if self.recording:
+            span = self._time_span()
+            return span[1] if span else time.time()
+        if self.cursor_cb.isChecked():
+            return self._cur_pos[0]
+        if self._xref is not None:
+            x0, x1 = self._xref.vb.viewRange()[0]
+            return (x0 + x1) / 2
+        return None
+
+    def _add_comment_now(self):
+        t = self._comment_time_now()
+        if t is not None and self.plots:
+            self._edit_comment(t)
+
+    def _mouse_clicked(self, ev):
+        """Tuplaklikkaus kaistalla: uusi kommentti tai lähellä olevan muokkaus."""
+        if not ev.double() or ev.button() != QtCore.Qt.LeftButton or not self.plots:
+            return
+        pos = ev.scenePos()
+        hit = [p for p, v in zip(self.plots, self._lane_shown)
+               if v and p not in self._fft_plots and p.vb.sceneBoundingRect().contains(pos)]
+        if not hit:
+            return
+        vb = hit[0].vb
+        x = vb.mapSceneToView(pos).x()
+        px = vb.viewPixelSize()[0]  # sekuntia / pikseli
+        near = [c for c in self.comments if abs(c["t"] - x) <= 6 * px]
+        ev.accept()
+        if near:
+            self._edit_comment(min(near, key=lambda c: abs(c["t"] - x)))
+        else:
+            self._edit_comment(x)
+
+    def _edit_comment(self, target):
+        """target: aika (uusi kommentti) tai olemassa oleva kommentti. Tyhjä teksti poistaa."""
+        existing = target if isinstance(target, dict) else None
+        t = existing["t"] if existing else float(target)
+        text, ok = QtWidgets.QInputDialog.getText(
+            self, tr("comment"), tr("comment_prompt", time=fmt_clock(t)),
+            text=existing["text"] if existing else "")
+        if not ok:
+            return
+        text = text.strip()
+        if existing:
+            if text:
+                existing["text"] = text
+            else:
+                self.comments.remove(existing)
+        elif text:
+            self.comments.append({"t": t, "text": text})
+            self.comments.sort(key=lambda c: c["t"])
+        self._draw_comments()
+        self._save_comments()
+
+    def _save_comments(self):
+        """Kommentit tiedostoon <nimi>_comments.csv (koko tiedosto uudelleen; niitä on vähän)."""
+        if self._comments_path is None:
+            return
+        try:
+            if not self.comments:
+                if self._comments_path.exists():
+                    self._comments_path.unlink()
+                return
+            with open(self._comments_path, "w", newline="", encoding="utf-8") as f:
+                w = csv.writer(f)
+                w.writerow(["time_unix", "local_time", "comment"])
+                for c in self.comments:
+                    stamp = dt.datetime.fromtimestamp(c["t"]).isoformat(sep=" ", timespec="microseconds")
+                    w.writerow([f"{c['t']:.6f}", stamp, c["text"]])
+        except OSError as e:
+            self._error(tr("csv_failed", e=e))
+
+    @staticmethod
+    def _read_comments(path):
+        if not path.exists():
+            return []
+        with open(path, newline="", encoding="utf-8") as f:
+            rows = list(csv.reader(f))[1:]
+        return [{"t": float(r[0]), "text": r[2]} for r in rows if len(r) >= 3]
 
     # ---------- kursorit ----------
     def _toggle_cursors(self, on):
@@ -1173,6 +1328,7 @@ class MainWindow(QtWidgets.QMainWindow):
             ref.setXRange(*x_range, padding=0)
         # asettelu voi kutistaa keskialueen sisällön kokoiseksi: takaisin koko näkymän kokoon
         self.glw.ci.setGeometry(self.glw.range)
+        self._draw_comments()
         self._update_cursor_table()
 
     def _apply_y(self, *_):
@@ -1389,6 +1545,7 @@ class MainWindow(QtWidgets.QMainWindow):
         self.scale = np.float32(vref * ratio)
         self._keep_s = self.interval_sb.value() / 1000
         self._next_keep = 0.0
+        self.comments, self._comments_path = [], None  # uusi tallennus: omat kommentit
         self.buf = DataBuffer(len(sel))
         self.dbufs = {pin: DataBuffer(1, capacity=1000) for pin in dsel}
         self._build_plots(self.names, [vref * ratio] * len(sel), self.chans, dsel)
@@ -1455,6 +1612,8 @@ class MainWindow(QtWidgets.QMainWindow):
                                  f"pins={','.join(f'D{p}' for p in self.dbufs)}\n")
             self.dcsv_writer = csv.writer(self.dcsv_file)
             self.dcsv_writer.writerow(["time_unix", "local_time", "pin", "value"])
+        self._comments_path = path.with_name(path.stem + "_comments.csv")
+        self._save_comments()  # liipaisua odottaessa lisätyt kommentit
         self.statusBar().showMessage(tr("saving", path=path), 10000)
 
     def _trig_header(self):
@@ -1498,7 +1657,9 @@ class MainWindow(QtWidgets.QMainWindow):
         if path.endswith("_digital.csv"):  # avattiin digitaalitiedosto: käytä sen paria
             path = path[:-len("_digital.csv")] + ".csv"
         dpath = Path(path).with_name(Path(path).stem + "_digital.csv")
+        cpath = Path(path).with_name(Path(path).stem + "_comments.csv")
         try:
+            self.comments, self._comments_path = self._read_comments(cpath), cpath
             dbufs = {}
             if dpath.exists():
                 d = np.loadtxt(dpath, delimiter=",", skiprows=2, usecols=(0, 3), ndmin=2,

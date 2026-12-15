@@ -93,6 +93,12 @@
     "y_full": "Hela mätområdet",
     "y_custom": "Eget område",
     "y_range": "Område",
-    "y_tip": "Spänningsområde för de analoga graferna. Eget område gäller alla analoga grafer."
+    "y_tip": "Spänningsområde för de analoga graferna. Eget område gäller alla analoga grafer.",
+    "x_clock": "Klockslag på X-axeln",
+    "x_clock_tip": "Visar hela klockslaget (timmar:minuter:sekunder) på X-axeln, med sekunddelar vid inzoomning. Utan detta visas bara den del som ändras.",
+    "comment": "Kommentar",
+    "comment_add": "Lägg till kommentar… (Ctrl+K)",
+    "comment_tip": "Lägger till en kommentar på tidslinjen: under inspelning vid senaste data, annars vid markör C1 eller mitt i vyn.\nDubbelklicka på en graf för att lägga till en kommentar där; dubbelklicka vid en kommentar för att redigera den (tom text tar bort).",
+    "comment_prompt": "Kommentar vid {time} (tom tar bort):"
   }
 }
